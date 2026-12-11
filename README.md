@@ -157,7 +157,7 @@ Litely is written in C++17 against Win32, Direct3D 11 and Media Foundation.
 See [How Litely works](docs/how-it-works.md) and [Testing](docs/testing.md).
 
 ## Support the Project
-If you find this project useful, please leave a star on GitHub or consider supporting its development!
+If you find this project useful, please leave a star ⭐ on GitHub or consider supporting its development!
 
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/T5T725W4FX)
 
