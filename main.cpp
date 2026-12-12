@@ -48,8 +48,10 @@ using Microsoft::WRL::ComPtr;
 using namespace Microsoft::WRL;
 namespace fs = std::filesystem;
 constexpr UINT Tray = WM_APP + 1, Media = WM_APP + 2, Visibility = WM_APP + 3,
-               PosterApplied = WM_APP + 4, TestPower = WM_APP + 5;
-constexpr UINT_PTR Draw = 1, Inspect = 2, Unload = 3, Settled = 5, UsageTick = 6;
+               PosterApplied = WM_APP + 4, TestPower = WM_APP + 5,
+               SourceChecked = WM_APP + 6;
+constexpr UINT_PTR Draw = 1, Inspect = 2, Unload = 3, Settled = 5, UsageTick = 6, Recover = 7,
+                   UpdateTick = 8;
 constexpr UINT UsageItem = 98;
 HWND controller;
 HINSTANCE instance;
@@ -76,7 +78,7 @@ bool posterPending = false, presented = false, parked = false;
 bool mediaStarted = false, applyingPause = false, resumeAfterPause = false;
 std::thread pauseWorker;
 bool inspectQueued = false, probe = false, layoutDirty = true;
-unsigned generation = 0, frames = 0;
+unsigned generation = 0, frames = 0, recoveries = 0;
 double position = 0;
 fs::path source, folder, snapshot;
 std::wofstream report;
@@ -156,6 +158,38 @@ HANDLE surfaceHandle;
 fs::path leanFailedFor, directFailedFor;
 std::vector<fs::path> directRejected;
 std::wstring playbackPath;
+bool sourceGone = false, sourceChecking = false;
+// A missing file fails every pipeline, so nothing opens until it is back, and the failures it caused are forgotten.
+// Once missing, only recheckSource looks again.
+bool sourceMissing() {
+  if (!sourceGone) {
+    std::error_code ignored;
+    sourceGone = !source.empty() && !fs::exists(source, ignored);
+  }
+  if (sourceGone) {
+    leanFailedFor.clear();
+    directFailedFor.clear();
+    directRejected.clear();
+    status(L"Litely - video not found");
+  }
+  return sourceGone;
+}
+// Off the UI thread: an unreachable network share takes about 20 seconds to answer.
+void recheckSource() {
+  if (sourceChecking)
+    return;
+  sourceChecking = true;
+  std::thread([path = source, window = controller] {
+    std::error_code ignored;
+    PostMessage(window, SourceChecked, fs::exists(path, ignored), 0);
+  }).detach();
+}
+void tellMissing(HWND owner, const fs::path &video) {
+  auto text = L"Litely can't find this video:\n" + video.wstring() +
+              L"\n\nIt may have been moved, renamed or deleted, or be on a drive that isn't connected. "
+              L"If it moved, add it again with Add video.";
+  MessageBox(owner, text.c_str(), L"Litely", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+}
 #include "direct_player.h"
 #include "lean_player.h"
 void closePlayer() {
@@ -261,7 +295,7 @@ void ensureManager() {
   check(manager->ResetDevice(device.Get(), token));
 }
 void openPlayer() {
-  if (playerOpen() || source.empty())
+  if (playerOpen() || source.empty() || sourceMissing())
     return;
   createDevice();
   playingFile = playFile();
@@ -720,7 +754,8 @@ void startClock();
 void freeze(bool manual = true) {
   if (applyingPause)return;
   KillTimer(controller, Unload);
-  if (manual && covered && !playerOpen() && !posterPending && fs::exists(snapshot)) {
+  if (manual && !playerOpen() &&
+      ((covered && !posterPending && fs::exists(snapshot)) || sourceMissing())) {
     paused = true;
     finishPause();
     return;
@@ -861,6 +896,11 @@ void visibility() {
   }
   if (paused || source.empty())
     return;
+  if (!playerOpen() && sourceMissing()) {
+    recheckSource();
+    SetTimer(controller, Recover, 5000, nullptr);
+    return;
+  }
   bool any = false;
   for (auto &d : displays) {
     Coverage c{CreateRectRgnIndirect(&d.work)};
@@ -945,7 +985,13 @@ void toggle() {
     return;
   }
   if (paused) {
+    sourceGone = false;
+    if (sourceMissing()) {
+      tellMissing(controller, source);
+      return;
+    }
     paused = covered = false;
+    recoveries = 0;
     if (!ready)
       preparePoster(true);
     if (hooks.empty())
@@ -961,6 +1007,8 @@ void activateSource(const fs::path &path) {
   directFailedFor.clear();
   directRejected.clear();
   source = path;
+  recoveries = 0;
+  sourceGone = false;
   preparePoster(true);
   position = 0;
   paused = covered = freezePending = false;
@@ -990,6 +1038,7 @@ void selectFile() {
   activateSource(path);
 }
 #include "transcode.h"
+#include "update.h"
 #include "library_ui.h"
 bool menuOpen = false, menuDismissed = false;
 DWORD menuDismissTime = 0;
@@ -1085,10 +1134,23 @@ void menu(const POINT *anchor) {
   auto item = [](HMENU into, UINT flags, UINT_PTR id, const wchar_t *label) {
     AppendMenuW(into, flags | MF_OWNERDRAW, id, label);
   };
+  if (updates.step != UpdateIdle) {
+    static std::wstring updateLabel;
+    auto version = versionText(updates.found.version);
+    bool busy = updates.step == UpdateDownloading || updates.step == UpdateInstalling;
+    updateLabel = updates.step == UpdateDownloading
+                      ? (updates.percent >= 0 ? L"Updating…  " + std::to_wstring(updates.percent) + L"%" : L"Updating…")
+                  : updates.step == UpdateInstalling ? L"Installing update…"
+                  : updates.step == UpdateFailed     ? L"Try updating again"
+                  : canInstall()                     ? L"Update to Litely " + version
+                                                     : L"Download Litely " + version + L"...";
+    item(m, busy ? MF_GRAYED : MF_CHECKED, 12, updateLabel.c_str());
+    AppendMenu(m, MF_SEPARATOR, 0, nullptr);
+  }
   item(m, 0, 10, L"Open Litely");
   SetMenuDefaultItem(m, 10, FALSE);
   item(m, applyingPause ? MF_GRAYED : 0, 1, L"Choose video...");
-  item(m, source.empty() ? MF_GRAYED : 0, 2, paused ? L"Resume" : L"Pause on this frame");
+  item(m, source.empty() || batteryOverride ? MF_GRAYED : 0, 2, paused ? L"Resume" : L"Pause on this frame");
   AppendMenu(m, MF_SEPARATOR, 0, nullptr);
   HMENU modes = CreatePopupMenu();
   item(modes, 0, SmoothResume, L"Smooth resume");
@@ -1137,11 +1199,28 @@ void menu(const POINT *anchor) {
     DestroyWindow(controller);
   else if (id == SmoothResume || id == MaximumSavings)
     SendMessage(controller, WM_COMMAND, id, 0);
+  else if (id == 12)
+    updatePrimary();
 }
-void failed(HRESULT h) {
+void failed(HRESULT h, bool retry = true) {
   freezePending = false;
-  paused = true;
   CancelWaitableTimer(ticks);
+  // A driver update or GPU reset takes the device away; a new one usually works a moment later.
+  // While a driver installs, making the new device can fail too, so failures before its first frame are retried.
+  bool lost = h == DXGI_ERROR_DEVICE_REMOVED || h == DXGI_ERROR_DEVICE_RESET ||
+              (device && FAILED(device->GetDeviceRemovedReason())) || (recoveries && !presented);
+  if (retry && !probe && sourceMissing()) {
+    closePlayer();
+    return;
+  }
+  if (retry && lost && !probe && recoveries < 5) {
+    ++recoveries;
+    closePlayer();
+    SetTimer(controller, Recover, 2000, nullptr);
+    status(L"Litely - restarting playback");
+    return;
+  }
+  paused = true;
   closePlayer();
   wchar_t msg[256];
   swprintf_s(msg,
@@ -1202,6 +1281,16 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         return 0;
       }
       break;
+    case SourceChecked:
+      sourceChecking = false;
+      if (a && sourceGone) {
+        sourceGone = false;
+        visibility();
+      }
+      return 0;
+    case UpdateEvent:
+      updateMessage(a, b);
+      return 0;
     case PosterApplied:
       pauseWorker.join();
       applyingPause = false;
@@ -1385,7 +1474,7 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
           SelectObject(item->hDC, oldBrush);
           DeleteObject(dot);
         }
-        auto old = SelectObject(item->hDC, menuFont((item->itemState & ODS_DEFAULT) != 0));
+        auto old = SelectObject(item->hDC, menuFont((item->itemState & ODS_DEFAULT) || item->itemID == 12));
         SetBkMode(item->hDC, TRANSPARENT);
         SetTextColor(item->hDC, ink);
         RECT text{left, item->rcItem.top, item->rcItem.right, item->rcItem.bottom};
@@ -1462,6 +1551,12 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         KillTimer(w, 4);
         EndMenu();
       }
+      if (a == UpdateTick)
+        updateTick();
+      if (a == Recover) {
+        KillTimer(w, Recover);
+        visibility();
+      }
       if (a == Inspect) {
         KillTimer(w, Inspect);
         inspectQueued = false;
@@ -1479,6 +1574,11 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
           }
         }
       }
+      return 0;
+    case WM_ENDSESSION:
+      // Windows ends the process after sign-out or shutdown without sending WM_DESTROY.
+      if (a)
+        saveState();
       return 0;
     case WM_DESTROY:
       CancelWaitableTimer(ticks);
@@ -1626,6 +1726,7 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int) {
       updateBattery();
       updateBatteryCopy();
       WTSRegisterSessionNotification(controller, NOTIFY_FOR_THIS_SESSION);
+      startUpdates();
       visibility();
       if (paused)
         status(L"Litely - paused");
@@ -1671,6 +1772,8 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int) {
           playbackTick();
         } catch (HRESULT h) {
           failed(h);
+        } catch (...) {
+          failed(E_FAIL);
         }
       }
       while (PeekMessage(&m, nullptr, 0, 0, PM_REMOVE)) {
@@ -1831,13 +1934,13 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int) {
     if (probe)
       report << L"failure " << std::hex << (unsigned)h << std::endl;
     else
-      failed(h);
+      failed(h, false);
     result = 1;
   } catch (...) {
     if (probe)
       report << L"unexpected failure" << std::endl;
     else
-      failed(E_FAIL);
+      failed(E_FAIL, false);
     result = 1;
   }
   if (libraryWindow)

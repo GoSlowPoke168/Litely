@@ -543,9 +543,47 @@ INT_PTR dialogTheme(HWND dialog,UINT message,WPARAM a,LPARAM b,DialogPainter pai
   return FALSE;
 }
 const wchar_t *removeName=L"";
+bool removeCopy=false;
 void paintRemove(HWND,HDC dc){
   paintText(dc,L"Remove “"+std::wstring(removeName)+L"” from your library?",{24,22,376,46},16,cText,FW_SEMIBOLD);
-  paintText(dc,L"The video file stays where it is. You can add it again any time.",{24,52,376,96},13,cMuted,FW_NORMAL,DT_LEFT|DT_WORDBREAK);
+  paintText(dc,removeCopy?L"Litely deletes its playback copy. Your original video is kept.":L"The video file stays where it is. You can add it again any time.",{24,52,376,96},13,cMuted,FW_NORMAL,DT_LEFT|DT_WORDBREAK);
+}
+// Deletes what Litely made for a removed video: its stills, its battery copy and, for a playback copy, the copy itself.
+void deleteMadeFiles(const fs::path &video){
+  std::error_code ignored;
+  auto key=posterPath(video).stem().wstring(),prefix=key+L".";
+  // The still Windows shows stays, or the desktop would lose its background; unknown when monitors differ.
+  ComPtr<IDesktopWallpaper> wallpaper;PWSTR current=nullptr;std::wstring shown;
+  bool known=SUCCEEDED(CoCreateInstance(CLSID_DesktopWallpaper,nullptr,CLSCTX_ALL,IID_PPV_ARGS(&wallpaper))) &&
+             wallpaper->GetWallpaper(nullptr,&current)==S_OK && current;
+  if(current)shown=current;
+  CoTaskMemFree(current);
+  // Before 24H2 each virtual desktop keeps its own wallpaper, which may still be this still.
+  RTL_OSVERSIONINFOW version{sizeof version};
+  known=known && RtlGetVersion(&version)==0 && version.dwBuildNumber>=26100;
+  auto stillPath=folder/(key+L".bmp");
+  std::vector<fs::path> made;
+  for(auto &entry:fs::directory_iterator(folder,ignored)){
+    auto name=entry.path().filename().wstring();
+    bool still=!_wcsicmp(entry.path().c_str(),stillPath.c_str());
+    if(!_wcsnicmp(name.c_str(),prefix.c_str(),prefix.size()) && (!still || (known && _wcsicmp(stillPath.c_str(),shown.c_str()))))
+      made.push_back(entry.path());
+  }
+  // This video's folder holds its battery copy and the playback copies made from it, which may still be Library entries.
+  auto own=folder/L"optimized"/key;
+  for(auto &entry:fs::recursive_directory_iterator(own,ignored))
+    if(entry.is_regular_file(ignored) && std::none_of(libraryFiles.begin(),libraryFiles.end(),
+         [&](const fs::path &kept){return !_wcsicmp(kept.c_str(),fs::weakly_canonical(entry.path(),ignored).c_str());}))
+      made.push_back(entry.path());
+  for(auto &path:made)fs::remove(path,ignored);
+  for(auto &entry:fs::directory_iterator(own,ignored))fs::remove(entry.path(),ignored);
+  fs::remove(own,ignored);
+  if(isPlaybackCopy(video)){
+    fs::remove(video,ignored);
+    fs::remove(video.parent_path(),ignored);
+    fs::remove(video.parent_path().parent_path(),ignored);
+  }
+  WritePrivateProfileString(L"names",key.c_str(),nullptr,(folder/L"library-names.ini").c_str());
 }
 INT_PTR CALLBACK removeProc(HWND w,UINT m,WPARAM a,LPARAM b){
   if(m==WM_INITDIALOG){
@@ -1190,16 +1228,132 @@ bool setStartWithWindows(bool on){
   RegCloseKey(key);
   return result==ERROR_SUCCESS;
 }
+void saveUpdateSetting(const wchar_t *key,const std::wstring &value){
+  WritePrivateProfileStringW(L"update",key,value.c_str(),(folder/L"settings.ini").c_str());
+}
+void refreshUpdateUi(){
+  if(!libraryWindow)return;
+  RECT client;GetClientRect(libraryWindow,&client);
+  SendMessage(libraryWindow,WM_SIZE,SIZE_RESTORED,MAKELPARAM(client.right,client.bottom));
+}
+std::wstring updateStatusText(){
+  auto own=L"You have Litely "+versionText(ownVersion());
+  if(updates.checking)return own+L". Checking for updates…";
+  if(updates.step!=UpdateIdle)return own+L". Version "+versionText(updates.found.version)+L" is available.";
+  if(updates.checkFailed)return own+L". Couldn't check for updates.";
+  return updates.checked?own+L", the newest version.":own+L".";
+}
+void installUpdate(){
+  auto setup=updateFolder()/L"Litely-Update.exe";
+  bool startup=!RegGetValueW(HKEY_CURRENT_USER,runKey().c_str(),L"Litely",RRF_RT_REG_SZ,nullptr,nullptr,nullptr);
+  std::wstring line=L"\""+setup.wstring()+L"\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RELAUNCH=1 /WAITPID="+
+                    std::to_wstring(GetCurrentProcessId())+L" /MERGETASKS=\""+(startup?L"startup":L"!startup")+L"\"";
+  STARTUPINFOW start{sizeof start};PROCESS_INFORMATION child{};
+  if(!CreateProcessW(setup.c_str(),line.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&start,&child)){
+    updates.step=UpdateFailed;updates.problem=L"Couldn't start the installer.";refreshUpdateUi();return;
+  }
+  CloseHandle(child.hThread);CloseHandle(child.hProcess);
+  // The installer waits for this process to end, replaces Litely and starts it again.
+  DestroyWindow(controller);
+}
+void updatePrimary(){
+  if(updates.step!=UpdateFound && updates.step!=UpdateFailed)return;
+  if(!canInstall()){ShellExecuteW(nullptr,L"open",updates.found.page.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return;}
+  downloadUpdate();refreshUpdateUi();
+}
+void updateMessage(WPARAM kind,LPARAM value){
+  if(kind==UpdateProgress){
+    updates.percent=int(value);
+    if(libraryWindow){RECT header;GetClientRect(libraryWindow,&header);header.bottom=px(64);InvalidateRect(libraryWindow,&header,FALSE);}
+    return;
+  }
+  if(kind==UpdateChecked){
+    std::unique_ptr<UpdateCheck> check(reinterpret_cast<UpdateCheck*>(value));
+    updates.checking=false;
+    updates.checkFailed=FAILED(check->result);
+    if(SUCCEEDED(check->result)){
+      updates.checked=true;
+      bool newer=check->info.version>ownVersion();
+      saveUpdateSetting(L"checkedAt",std::to_wstring(_time64(nullptr)));
+      saveUpdateSetting(L"newest",newer?versionText(check->info.version):L"");
+      if(updates.step==UpdateIdle || updates.step==UpdateFound || updates.step==UpdateFailed){
+        updates.found=check->info;
+        updates.step=newer?UpdateFound:UpdateIdle;
+      }
+    }
+  }else if(kind==UpdateDownloaded){
+    HRESULT result=HRESULT(value);
+    if(result==E_ABORT)updates.step=UpdateFound;
+    else if(FAILED(result)){
+      updates.step=UpdateFailed;
+      updates.problem=result==NTE_BAD_SIGNATURE?L"The download didn't pass its check.":L"Couldn't download the update.";
+    }else{
+      updates.step=UpdateInstalling;refreshUpdateUi();
+      if(libraryWindow)UpdateWindow(libraryWindow);
+      installUpdate();return;
+    }
+  }
+  refreshUpdateUi();
+}
+// A minute after start, then hourly: checks once a day, or sooner while a found update is waiting.
+void updateTick(){
+  SetTimer(controller,UpdateTick,3600000,nullptr);
+  auto file=(folder/L"settings.ini").wstring();
+  wchar_t at[32]{},newest[32]{};
+  GetPrivateProfileStringW(L"update",L"checkedAt",L"0",at,32,file.c_str());
+  GetPrivateProfileStringW(L"update",L"newest",L"",newest,32,file.c_str());
+  std::string waitingText;for(wchar_t *c=newest;*c;c++)waitingText+=char(*c);
+  Version waiting{};
+  bool pending=parseVersion(waitingText,waiting) && waiting>ownVersion();
+  if(updates.enabled && (pending || updateTesting || _time64(nullptr)-_wtoi64(at)>=86400))checkForUpdate();
+}
+void startUpdates(){
+  updates.enabled=GetPrivateProfileIntW(L"update",L"check",1,(folder/L"settings.ini").c_str())!=0;
+  std::error_code ignored;fs::remove_all(updateFolder(),ignored);
+  SetTimer(controller,UpdateTick,updateTesting?1000:60000,nullptr);
+}
+int measureText(const std::wstring &text,int size,int weight){
+  HDC measure=CreateCompatibleDC(nullptr);
+  int span=paintText(measure,text,{0,0,0,0},size,0,weight,DT_CALCRECT|DT_SINGLELINE);
+  DeleteDC(measure);return span;
+}
+// The update banner at the right of the Library's top bar, in layout units; its buttons are child windows.
+struct Banner{bool shown=false;RECT pill{},icon{},text{},bar{},primary{},link{},cancel{};std::wstring label;const wchar_t *glyph=L"",*action=nullptr;COLORREF tint=0;};
+Banner banner(int cw){
+  Banner b;
+  auto step=updates.step;
+  if(step==UpdateIdle)return b;
+  b.shown=true;
+  auto version=versionText(updates.found.version);
+  b.action=step==UpdateFound?(canInstall()?L"Update":L"Download"):step==UpdateFailed?L"Try again":nullptr;
+  b.label=step==UpdateFound?L"Litely "+version+L" is available":
+          step==UpdateDownloading?(updates.percent>=0?L"Downloading update…  "+std::to_wstring(updates.percent)+L"%":L"Downloading update…"):
+          step==UpdateInstalling?L"Installing Litely "+version+L". It will reopen in a moment.":updates.problem;
+  b.glyph=step==UpdateFailed?L"\uE783":step==UpdateInstalling?L"\uE895":L"\uE896";
+  b.tint=step==UpdateFailed?RGB(255,181,156):cAccent;
+  int x=cw-28-5;
+  if(b.action){int span=measureText(b.action,14,FW_SEMIBOLD)+32;b.primary={x-span,17,x,47};x-=span+8;}
+  if(step==UpdateDownloading){b.cancel={x-76,17,x,47};x-=76+12;}
+  if(step==UpdateFound){int span=measureText(L"What's new",14,FW_NORMAL)+20;b.link={x-span,17,x,47};x-=span+4;}
+  if(step==UpdateInstalling)x-=9;
+  int span=step==UpdateDownloading?178:measureText(b.label,13,FW_NORMAL);
+  b.text={x-span,12,x,52};
+  if(step==UpdateDownloading){b.text={x-span,15,x,35};b.bar={x-span,38,x,42};b.pill={x-span-14,12,cw-28,52};return b;}
+  x-=span+10;
+  b.icon={x-16,12,x,52};
+  b.pill={x-16-14,12,cw-28,52};
+  return b;
+}
 double settingsOffset=0,settingsTarget=0;
 Clock::time_point settingsTick;
 bool settingsMoving=false;
-constexpr int settingsTop=116,settingsBottom=914;
+constexpr int settingsTop=116,settingsBottom=1104;
 int settingsLimit(int heightDip){return std::max(0,settingsBottom-heightDip);}
 void clipSettings(){
   // Setting a region recalculates the window, so it only happens when the clip actually changes.
-  static SIZE clipped[7];static HWND clippedRow[7];
+  static SIZE clipped[10];static HWND clippedRow[10];
   int k=0;
-  for(int id:{103,104,105,111,112,113,114}){
+  for(int id:{103,104,105,111,112,113,114,115,119,120}){
     HWND row=GetDlgItem(libraryWindow,id);
     RECT box;GetWindowRect(row,&box);MapWindowPoints(nullptr,libraryWindow,(POINT*)&box,2);
     bool show=settingsPage && box.bottom>px(settingsTop);
@@ -1227,7 +1381,7 @@ void setUiPage(bool settings) {
   ShowWindow(GetDlgItem(libraryWindow, 102), !settings && (!mainOff || sideFull) ? SW_SHOW : SW_HIDE);
   ShowWindow(GetDlgItem(libraryWindow, 109), !settings && !mainOff ? SW_SHOW : SW_HIDE);
   if(settings)settingsOffset=settingsTarget=0;
-  for (int id : {103, 104, 105, 107, 111, 112, 113, 114})
+  for (int id : {103, 104, 105, 107, 111, 112, 113, 114, 115, 119, 120})
     ShowWindow(GetDlgItem(libraryWindow, id), settings ? SW_SHOW : SW_HIDE);
   SendMessage(GetDlgItem(libraryWindow, 103), BM_SETCHECK,
               maximumSavings ? BST_UNCHECKED : BST_CHECKED, 0);
@@ -1240,7 +1394,8 @@ void setUiPage(bool settings) {
   SendMessage(GetDlgItem(libraryWindow, 112), BM_SETCHECK, accentMode ? BST_UNCHECKED : BST_CHECKED, 0);
   SendMessage(GetDlgItem(libraryWindow, 113), BM_SETCHECK, accentMode ? BST_CHECKED : BST_UNCHECKED, 0);
   SendMessage(GetDlgItem(libraryWindow, 114), BM_SETCHECK, startsWithWindows() ? BST_CHECKED : BST_UNCHECKED, 0);
-  for(int id:{103,104,105,106,111,112,113,114})InvalidateRect(GetDlgItem(libraryWindow,id),nullptr,FALSE);
+  SendMessage(GetDlgItem(libraryWindow, 115), BM_SETCHECK, updates.enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+  for(int id:{103,104,105,106,111,112,113,114,115,119,120})InvalidateRect(GetDlgItem(libraryWindow,id),nullptr,FALSE);
   InvalidateRect(libraryWindow, nullptr, FALSE);
   {RECT client;GetClientRect(libraryWindow,&client);SendMessage(libraryWindow,WM_SIZE,SIZE_RESTORED,MAKELPARAM(client.right,client.bottom));}
 }
@@ -1261,7 +1416,7 @@ void startLift(){
 }
 bool playbackBusy(){
   static const bool forced=GetEnvironmentVariableW(L"LITELY_TEST_BUSY",nullptr,0)!=0;
-  return forced || applyingPause || freezePending || (!paused && !batteryOverride && !covered && !source.empty() && !presented);
+  return forced || applyingPause || freezePending || (!paused && !batteryOverride && !covered && !source.empty() && !presented && !sourceGone);
 }
 struct Cells{int cols,wide,tall,strip;};
 Cells cellsFor(RECT r,bool grid){
@@ -1355,7 +1510,7 @@ std::unique_ptr<Gdiplus::Bitmap> readTile(const fs::path &path){
 // The item on the desktop shows its status, then its format.
 void paintDetail(HDC buffer,int i,RECT r){
   if(_wcsicmp(libraryFiles[i].c_str(),source.c_str())){paintText(buffer,videoDetails[i],r,12,cMuted);return;}
-  int used=paintText(buffer,paused||batteryOverride?L"On desktop · paused":L"On desktop",r,12,cAccent);
+  int used=paintText(buffer,paused||batteryOverride?L"On desktop · paused":sourceGone?L"On desktop · not found":L"On desktop",r,12,cAccent);
   if(!videoDetails[i].empty() && r.left+used<r.right)paintText(buffer,L" · "+videoDetails[i],{r.left+used,r.top,r.right,r.bottom},12,cMuted);
 }
 void drawCell(HDC buffer,RECT r,int i,bool selected,bool hot,bool more,bool focus,bool grid){
@@ -1459,7 +1614,7 @@ void openTileMenu(int i){
 unsigned cellKey(int i,bool grid,bool focus){
   bool chosen=i==selectedRow,hot=i==hoveredRow;
   return 128|(chosen?1:0)|(hot?2:0)|(chosen && focus?4:0)|(!_wcsicmp(libraryFiles[i].c_str(),source.c_str())?8:0)|
-         (paused||batteryOverride?16:0)|(grid?32:0)|(hot && hotMore?64:0);
+         (paused||batteryOverride?16:0)|(grid?32:0)|(hot && hotMore?64:0)|(sourceGone?256:0);
 }
 void renderCell(HDC reference,HDC cell,int i,const Cells &c,unsigned key,bool grid,bool focus){
   if((int)rowCache.size()<=i)rowCache.resize(libraryFiles.size());
@@ -1876,6 +2031,7 @@ const wchar_t *choiceDescription(int id){
   }
   if(id==113)return L"";
   if(id==114)return L"Opens Litely in the tray when you sign in, so your wallpaper plays right away.";
+  if(id==115)return L"Once a day, Litely asks GitHub for its newest version number. No personal information is sent.";
   if(id==111)return batteryCopyFailed?L"Couldn't make the 30 fps copy of this video.":
                                       L"On battery, plays a 30 fps copy of wallpapers above 30 fps. The copy is made once, in the background.";
   return id==103?L"Resumes instantly when the desktop is uncovered. Keeps video memory reserved.":
@@ -1920,7 +2076,13 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       control(L"BUTTON", L"Match wallpaper", BS_AUTORADIOBUTTON | WS_GROUP, 112);
       control(L"BUTTON", L"Choose a color", BS_AUTORADIOBUTTON, 113);
       control(L"BUTTON", L"Start with Windows", BS_AUTOCHECKBOX | WS_GROUP, 114);
+      control(L"BUTTON", L"Check for updates", BS_AUTOCHECKBOX | WS_GROUP, 115);
       control(L"BUTTON", L"Remove", BS_OWNERDRAW, 109);
+      control(L"BUTTON", L"Update", BS_OWNERDRAW, 116);
+      control(L"BUTTON", L"What's new", BS_OWNERDRAW, 117);
+      control(L"BUTTON", L"Cancel", BS_OWNERDRAW, 118);
+      control(L"BUTTON", L"Check now", BS_OWNERDRAW, 119);
+      control(L"BUTTON", L"Litely on GitHub", BS_OWNERDRAW, 120);
       control(L"BUTTON", L"Settings", BS_OWNERDRAW, 106);
       control(L"BUTTON", L"Tray menu", BS_OWNERDRAW, 108);
       control(L"BUTTON", L"Library", BS_OWNERDRAW, 107);
@@ -1985,9 +2147,27 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       settingsTarget=std::clamp(settingsTarget,0.,(double)settingsLimit(ch));
       settingsOffset=std::clamp(settingsOffset,0.,(double)settingsLimit(ch));
       int scrolled=(int)std::lround(settingsOffset);
-      const int rows[][2]={{103,206},{104,278},{105,406},{111,478},{112,614},{113,686},{114,822}};
+      const int rows[][2]={{103,206},{104,278},{105,406},{111,478},{112,614},{113,686},{114,822},{115,950}};
       // Hidden Settings rows are placed when Settings opens, not on every resize.
-      if(settingsPage)for(auto &row:rows)move(GetDlgItem(w,row[0]),sideWidth+20,row[1]-scrolled,cw-sideWidth-48,68);
+      if(settingsPage){
+        for(auto &row:rows)move(GetDlgItem(w,row[0]),sideWidth+20,row[1]-scrolled,cw-sideWidth-48,68);
+        int check=measureText(L"Check now",14,FW_NORMAL)+20,github=measureText(L"Litely on GitHub",14,FW_NORMAL)+20;
+        move(GetDlgItem(w,119),sideWidth+18,1052-scrolled,check,30);
+        move(GetDlgItem(w,120),sideWidth+18+check+4,1052-scrolled,github,30);
+      }
+      {
+        auto strip=banner(cw);
+        const std::pair<int,RECT> parts[]={{116,strip.primary},{117,strip.link},{118,strip.cancel}};
+        for(auto &part:parts){
+          HWND button=GetDlgItem(w,part.first);RECT box=part.second;
+          bool show=strip.shown && box.right>box.left;
+          if(show)move(button,box.left,box.top,box.right-box.left,box.bottom-box.top);
+          if(part.first==116 && strip.action){wchar_t now[32]{};GetWindowText(button,now,32);if(wcscmp(now,strip.action))SetWindowText(button,strip.action);}
+          // The style bit, not IsWindowVisible: while the Library is still opening, no child counts as visible.
+          if(!!(GetWindowLongPtr(button,GWL_STYLE)&WS_VISIBLE)!=show)ShowWindow(button,show?SW_SHOWNA:SW_HIDE);
+        }
+        EnableWindow(GetDlgItem(w,118),!updates.cancel);
+      }
       if(batch)EndDeferWindowPos(batch);
       clipSettings();
       RedrawWindow(w,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
@@ -2067,10 +2247,10 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       if (a == 1 && (IsIconic(w) || settingsPage))
         sampleStats();
       if (a == 1 && !IsIconic(w)) {
-        static fs::path shownSource;static bool shownPaused=false,shownSaver=false;
+        static fs::path shownSource;static bool shownPaused=false,shownSaver=false,shownGone=false;
         refreshAccent();
-        if(shownSource!=source || shownPaused!=paused || shownSaver!=batteryOverride){
-          shownSource=source;shownPaused=paused;shownSaver=batteryOverride;InvalidateRect(libraryList,nullptr,FALSE);
+        if(shownSource!=source || shownPaused!=paused || shownSaver!=batteryOverride || shownGone!=sourceGone){
+          shownSource=source;shownPaused=paused;shownSaver=batteryOverride;shownGone=sourceGone;InvalidateRect(libraryList,nullptr,FALSE);
         }
         if(!settingsPage){
           updateActionLabel();
@@ -2191,11 +2371,12 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       if(id==109){
         int i=selectedIndex();
         if(i<0 || applyingPause)return 0;
-        auto name=displayName(libraryFiles[i]);
+        auto name=displayName(libraryFiles[i]);removeCopy=isPlaybackCopy(libraryFiles[i]);
         if(DialogBoxParam(instance,MAKEINTRESOURCE(310),w,removeProc,(LPARAM)name.c_str())!=IDOK)return 0;
         auto removed=libraryFiles[i];libraryFiles.erase(libraryFiles.begin()+i);
         try{saveLibrary();}catch(...){libraryFiles.insert(libraryFiles.begin()+i,removed);throw;}
-        if(!_wcsicmp(removed.c_str(),source.c_str())){closePlayer();paused=true;freezePending=posterPending=false;position=0;source.clear();saveState();status(L"Litely - no wallpaper selected");}
+        if(!_wcsicmp(removed.c_str(),source.c_str())){closePlayer();paused=true;freezePending=posterPending=false;position=0;source.clear();saveState();updateBatteryCopy();status(L"Litely - no wallpaper selected");}
+        deleteMadeFiles(removed);
         ++previewRequest;fillList();return 0;
       }
       if(id==110 || (id==100 && HIWORD(a)==LBN_DBLCLK)){
@@ -2224,9 +2405,7 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
         int i = selectedIndex();
         if (i >= 0) {
           if (!fs::exists(libraryFiles[i])) {
-            MessageBox(
-                w, L"This video has moved. Add its new location with Add video.",
-                L"Litely", MB_OK);
+            tellMissing(w, libraryFiles[i]);
             return 0;
           }
           if (!_wcsicmp(libraryFiles[i].c_str(), source.c_str()))
@@ -2273,6 +2452,32 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
         InvalidateRect(GetDlgItem(w, 114), nullptr, FALSE);
         return 0;
       }
+      if (id == 115) {
+        updates.enabled = SendMessage(GetDlgItem(w, 115), BM_GETCHECK, 0, 0) == BST_CHECKED;
+        saveUpdateSetting(L"check", updates.enabled ? L"1" : L"0");
+        if (updates.enabled)
+          checkForUpdate();
+        refreshUpdateUi();
+        return 0;
+      }
+      if (id == 116) {
+        updatePrimary();
+        return 0;
+      }
+      if (id == 117 || id == 120) {
+        ShellExecuteW(nullptr, L"open", id == 117 ? updates.found.page.c_str() : repoPage, nullptr, nullptr, SW_SHOWNORMAL);
+        return 0;
+      }
+      if (id == 118) {
+        updates.cancel = true;
+        refreshUpdateUi();
+        return 0;
+      }
+      if (id == 119) {
+        checkForUpdate();
+        refreshUpdateUi();
+        return 0;
+      }
       if (id == 105) {
         batteryRule =
             SendMessage(GetDlgItem(w, 105), BM_GETCHECK, 0, 0) == BST_CHECKED;
@@ -2287,7 +2492,7 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
     }
     case WM_NOTIFY: {
       auto header=reinterpret_cast<NMHDR*>(b);
-      if(header->code!=NM_CUSTOMDRAW || (header->idFrom<111 || header->idFrom>114) && (header->idFrom<103 || header->idFrom>105))break;
+      if(header->code!=NM_CUSTOMDRAW || (header->idFrom<111 || header->idFrom>115) && (header->idFrom<103 || header->idFrom>105))break;
       auto &draw=*reinterpret_cast<NMCUSTOMDRAW*>(b);
       if(draw.dwDrawStage!=CDDS_PREPAINT)return CDRF_DODEFAULT;
       RECT bounds;GetClientRect(header->hwndFrom,&bounds);
@@ -2296,7 +2501,7 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       wchar_t label[128];GetWindowText(header->hwndFrom,label,128);
       int id=(int)header->idFrom;
       drawChoice(dc,units(bounds),label,choiceDescription(id),SendMessage(header->hwndFrom,BM_GETCHECK,0,0)==BST_CHECKED,
-                 id==105 || id==111 || id==114,true,hovered(header->hwndFrom),(draw.uItemState&CDIS_FOCUS) && keyboardCues(header->hwndFrom),cWindow);
+                 id==105 || id==111 || id==114 || id==115,true,hovered(header->hwndFrom),(draw.uItemState&CDIS_FOCUS) && keyboardCues(header->hwndFrom),cWindow);
       if(id==113)drawSwatches(dc,units(bounds));
       BitBlt(draw.hdc,0,0,bounds.right,bounds.bottom,dc,0,0,SRCCOPY);
       SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);
@@ -2317,9 +2522,10 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
         int id=d->CtlID;
         const wchar_t *glyph=id==101?L"":id==106?L"":id==108?L"":id==107?L"":id==109?L"":nullptr;
         bool sidebar=id==101 || id==106 || id==108;
-        COLORREF background=sidebar?cSidebar:cWindow;
+        COLORREF background=sidebar?cSidebar:id>=116 && id<=118?cRaised:cWindow;
         if(id==106 && settingsPage){fillRect(buffer,r,background);fillRound(buffer,r,cSelected,7);background=cSelected;}
-        ButtonStyle style{id==102,background,glyph,id==106 || id==108,id==101?cAccent:CLR_INVALID,id==109};
+        bool link=id==101 || id==117 || id==119 || id==120;
+        ButtonStyle style{id==102 || id==116,background,glyph,id==106 || id==108,link?cAccent:CLR_INVALID,id==109 || id==118};
         drawButton(buffer,*d,r,style);
         float fade=id==102 || id==109?(sideFull?barFade:previewOpacity):1;
         if(id==102 && playbackBusy()){
@@ -2374,6 +2580,15 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       }
       DrawIconEx(dc,px(23),px(16),LoadIcon(instance,MAKEINTRESOURCE(IDI_LITELY)),px(32),px(32),0,nullptr,DI_NORMAL);
       paintText(dc,L"Litely",{66,16,236,50},22,cText,FW_SEMIBOLD,DT_LEFT|DT_VCENTER|DT_SINGLELINE,displayFace());
+      if(auto strip=banner(r.right);strip.shown){
+        fillRound(dc,strip.pill,cRaised,10);strokeRound(dc,strip.pill,cLine,10,1);
+        if(strip.icon.right>strip.icon.left)paintIcon(dc,strip.glyph,strip.icon,14,strip.tint);
+        paintText(dc,strip.label,strip.text,13,cSoft,FW_NORMAL,DT_LEFT|DT_VCENTER|DT_SINGLELINE);
+        if(updates.step==UpdateDownloading){
+          fillRound(dc,strip.bar,cLine,2);
+          if(updates.percent>0){RECT done=strip.bar;done.right=done.left+std::max(4,int((strip.bar.right-strip.bar.left)*updates.percent/100));fillRound(dc,done,cAccent,2);}
+        }
+      }
       paintText(dc,L"Library",{24,84,120,108},15,cText,FW_SEMIBOLD,DT_LEFT|DT_VCENTER|DT_SINGLELINE);
       {
         int middle=(65+r.bottom)/2;bool lit=splitHot || splitDrag;
@@ -2395,8 +2610,8 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
           edge-=used+6+label+22;
         }
         if(!source.empty() && edge>330){
-          bool playing=!paused && !batteryOverride && !covered;
-          const wchar_t *state=batteryOverride?L"Paused for Energy Saver":paused?L"Paused":covered?L"Desktop covered":L"Playing";
+          bool playing=!paused && !batteryOverride && !covered && !sourceGone;
+          const wchar_t *state=batteryOverride?L"Paused for Energy Saver":paused?L"Paused":sourceGone?L"Video not found":covered?L"Desktop covered":L"Playing";
           int used=paintText(dc,state,{262,y,edge,y+36},13,mixColor(cWindow,cSoft,barFade),FW_NORMAL,DT_VCENTER|DT_SINGLELINE);
           paintText(dc,displayName(source),{262+used+8,y,edge,y+36},13,playing?mixColor(cWindow,cAccent,barFade):cMuted,FW_SEMIBOLD,DT_VCENTER|DT_SINGLELINE);
         }
@@ -2406,11 +2621,13 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
         paintText(dc,L"Settings",{left,118-o,right,158-o},28,cText,FW_SEMIBOLD);
         paintText(dc,L"Performance",{left,176-o,right,198-o},15,cText,FW_SEMIBOLD);
         paintText(dc,playbackPath.empty()?L"Playback starts with the next wallpaper":playbackPath,{left+120,178-o,right,198-o},13,cMuted,FW_NORMAL,DT_RIGHT|DT_SINGLELINE|DT_END_ELLIPSIS);
-        {UiDC mapping(dc);panel(dc,{left,358-o,right,359-o},cLine);panel(dc,{left,566-o,right,567-o},cLine);panel(dc,{left,774-o,right,775-o},cLine);}
+        {UiDC mapping(dc);panel(dc,{left,358-o,right,359-o},cLine);panel(dc,{left,566-o,right,567-o},cLine);panel(dc,{left,774-o,right,775-o},cLine);panel(dc,{left,902-o,right,903-o},cLine);}
         paintText(dc,L"Battery",{left,376-o,right,398-o},15,cText,FW_SEMIBOLD);
         paintText(dc,L"Appearance",{left,584-o,right,606-o},15,cText,FW_SEMIBOLD);
         paintText(dc,L"Accent color for buttons, highlights and selection",{left+120,586-o,right,606-o},13,cMuted,FW_NORMAL,DT_RIGHT|DT_SINGLELINE|DT_END_ELLIPSIS);
         paintText(dc,L"Startup",{left,792-o,right,814-o},15,cText,FW_SEMIBOLD);
+        paintText(dc,L"Updates",{left,920-o,right,942-o},15,cText,FW_SEMIBOLD);
+        paintText(dc,updateStatusText(),{left,1028-o,right,1048-o},13,cMuted,FW_NORMAL,DT_LEFT|DT_SINGLELINE);
         RestoreDC(dc,saved);
         if(int limit=settingsLimit(r.bottom)){
           int view=r.bottom-settingsTop,tall=std::max(28,view*view/(view+limit)),top=settingsTop+(int)((view-tall)*settingsOffset/limit);
@@ -2465,9 +2682,9 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
         }else titleBox={};
         paintText(dc,name,nameBox,34,mixColor(cWindow,cText,previewOpacity),FW_SEMIBOLD);
         bool active=i>=0 && !_wcsicmp(libraryFiles[i].c_str(),source.c_str());
-        bool playing=active && !paused && !batteryOverride && !covered;
+        bool playing=active && !paused && !batteryOverride && !covered && !sourceGone;
         const wchar_t *state=i<0?L"":!active?L"Not on desktop":batteryOverride?L"Paused for Energy Saver":paused?L"Paused":
-                            covered?L"Desktop covered":playingFile!=source?L"Playing · 30 fps on battery":L"Playing";
+                            sourceGone?L"Video not found":covered?L"Desktop covered":playingFile!=source?L"Playing · 30 fps on battery":L"Playing";
         const wchar_t *glyph=i<0?L"":!active?L"":playing?L"":L"";
         paintIcon(dc,glyph,{left,hero+24,left+18,hero+44},14,playing?mixColor(cWindow,cAccent,previewOpacity):cSoft);
         paintText(dc,state,{left+26,hero+16,right-(!wcscmp(actionCaption(),L"Set wallpaper")?128:!wcscmp(actionCaption(),L"Resume")?96:88)-124,hero+52},13,mixColor(cWindow,cSoft,previewOpacity),FW_NORMAL,DT_VCENTER|DT_SINGLELINE);

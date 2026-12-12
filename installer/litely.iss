@@ -13,6 +13,11 @@
   #define DirName "Litely"
   #define SetupName "Litely-Setup"
 #endif
+; /DUpdate builds the installer Litely downloads to update itself: the same app without the sample videos.
+#ifdef Update
+  #define SetupName StringChange(SetupName, "Setup", "Update")
+  #define SamplesDir "..\build\no-samples"
+#endif
 ; Sample wallpapers are whatever MP4s are in SamplesDir (the Pixabay clips; build\wallpapers holds test clips); with none, the option is left out.
 #ifndef SamplesDir
   #define SamplesDir "..\build\samples"
@@ -73,6 +78,7 @@ Root: HKCU; Subkey: "{#RunKey}"; ValueType: string; ValueName: "Litely"; ValueDa
 
 [Run]
 Filename: "{app}\Litely.exe"; Description: "Launch Litely"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Litely.exe"; Flags: nowait; Check: Relaunch
 
 [Code]
 // Closing Litely's hidden controller window makes it save its state and exit.
@@ -108,8 +114,31 @@ begin
   end;
 end;
 
+function OpenProcess(Access: DWORD; Inherit: BOOL; Id: DWORD): THandle; external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Milliseconds: DWORD): DWORD; external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): BOOL; external 'CloseHandle@kernel32.dll stdcall';
+
+// Litely's own update passes its process id, so its files are replaced only after it has exited.
+procedure WaitForLitely;
+var
+  Process: THandle;
+begin
+  Process := OpenProcess($00100000, False, StrToIntDef(ExpandConstant('{param:WAITPID|0}'), 0));
+  if Process <> 0 then begin
+    WaitForSingleObject(Process, 15000);
+    CloseHandle(Process);
+  end;
+end;
+
+// Litely's own update reopens it when done; other silent installs leave it closed.
+function Relaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  WaitForLitely;
   CloseLitely;
   Result := '';
 end;

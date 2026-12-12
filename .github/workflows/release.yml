@@ -26,6 +26,11 @@ jobs:
           $rc = Select-String -Path litely.rc -Pattern '"ProductVersion", "([^"]+)"'
           $version = $rc.Matches[0].Groups[1].Value
           if ($version -ne $tag) { throw "litely.rc says $version but the tag is v$tag" }
+          # The app compares the numeric PRODUCTVERSION with GitHub's newest tag, so a stale one would offer the same update forever.
+          foreach ($line in Select-String -Path litely.rc -Pattern '^\s*(FILEVERSION|PRODUCTVERSION)\s+(\d+),(\d+),(\d+),(\d+)') {
+            $g = $line.Matches[0].Groups
+            if ("$($g[2]).$($g[3]).$($g[4])" -ne $tag -or $g[5].Value -ne '0') { throw "litely.rc $($g[1]) is $($g[2]),$($g[3]),$($g[4]),$($g[5]) but the tag is v$tag" }
+          }
 
       # The sample videos aren't in the repository; they come from the latest release's Litely-samples.zip.
       - name: Get the sample videos
@@ -48,7 +53,7 @@ jobs:
       - name: Checksums
         shell: pwsh
         run: |
-          Get-ChildItem build\installer\Litely-Setup.exe, build\installer\Litely-portable.zip, build\installer\Litely-samples.zip |
+          Get-ChildItem build\installer\Litely-Setup.exe, build\installer\Litely-Update.exe, build\installer\Litely-portable.zip, build\installer\Litely-samples.zip |
             ForEach-Object { '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash, $_.Name } |
             Set-Content build\installer\SHA256SUMS.txt
           Get-Content build\installer\SHA256SUMS.txt
@@ -60,6 +65,7 @@ jobs:
           name: litely-build
           path: |
             build/installer/Litely-Setup.exe
+            build/installer/Litely-Update.exe
             build/installer/Litely-portable.zip
             build/installer/Litely-samples.zip
             build/installer/SHA256SUMS.txt
@@ -71,5 +77,5 @@ jobs:
           $sums = Get-Content build\installer\SHA256SUMS.txt -Raw
           $notes = "Write the changes here before publishing.`n`n## Checksums (SHA-256)`n`n``````n$sums``````"
           $title = 'Litely ' + "${{ github.ref_name }}".TrimStart('v')
-          gh release create "${{ github.ref_name }}" build\installer\Litely-Setup.exe build\installer\Litely-portable.zip build\installer\Litely-samples.zip `
+          gh release create "${{ github.ref_name }}" build\installer\Litely-Setup.exe build\installer\Litely-Update.exe build\installer\Litely-portable.zip build\installer\Litely-samples.zip `
             --repo "${{ github.repository }}" --draft --title $title --notes $notes

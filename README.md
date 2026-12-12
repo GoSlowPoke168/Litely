@@ -125,6 +125,7 @@ From then on Litely starts with Windows and sits in the system tray. Prefer no i
 - **Only opaque windows count as covering the desktop.** Translucent windows leave the animation running.
 - **Your Windows wallpaper** is set to a still from the video on every virtual desktop, so switching desktops is instant. These stills stay out of Windows' Recent images.
 - **Your Library, settings and converted copies** are kept in `%LOCALAPPDATA%\Litely`. Uninstalling asks whether to delete them.
+- **Updates:** once a day Litely asks GitHub for its newest version number, and nothing else. **Update** installs it in place; turn the check off in **Settings**.
 
 ## When the wallpaper is paused
 
