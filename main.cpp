@@ -51,7 +51,7 @@ constexpr UINT Tray = WM_APP + 1, Media = WM_APP + 2, Visibility = WM_APP + 3,
                PosterApplied = WM_APP + 4, TestPower = WM_APP + 5,
                SourceChecked = WM_APP + 6;
 constexpr UINT_PTR Draw = 1, Inspect = 2, Unload = 3, Settled = 5, UsageTick = 6, Recover = 7,
-                   UpdateTick = 8;
+                   UpdateTick = 8, TrayRetry = 9;
 constexpr UINT UsageItem = 98;
 HWND controller;
 HINSTANCE instance;
@@ -63,7 +63,10 @@ bool locked = false, screenOff = false, paused = false, covered = false,
      ready = false, freezePending = false;
 constexpr UINT SmoothResume = 4, MaximumSavings = 5;
 bool maximumSavings = false, batteryRule = false, batteryOverride = false;
-HPOWERNOTIFY acHook, saverHook;
+// Energy Saver from Windows 11 24H2's own setting: 1 on, 0 off, -1 not reported (older Windows).
+// Turned on while plugged in, it reports standard savings, and the older battery saver flag stays off.
+int energySaver = -1;
+HPOWERNOTIFY acHook, saverHook, energyHook;
 void updateBattery();
 // Hands idle pages back to Windows; they reload on demand.
 void trimMemory() { SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1); }
@@ -158,7 +161,7 @@ HANDLE surfaceHandle;
 fs::path leanFailedFor, directFailedFor;
 std::vector<fs::path> directRejected;
 std::wstring playbackPath;
-bool sourceGone = false, sourceChecking = false;
+bool sourceGone = false, sourceChecking = false, sourcePending = false;
 // A missing file fails every pipeline, so nothing opens until it is back, and the failures it caused are forgotten.
 // Once missing, only recheckSource looks again.
 bool sourceMissing() {
@@ -295,7 +298,7 @@ void ensureManager() {
   check(manager->ResetDevice(device.Get(), token));
 }
 void openPlayer() {
-  if (playerOpen() || source.empty() || sourceMissing())
+  if (playerOpen() || source.empty() || sourcePending || sourceMissing())
     return;
   createDevice();
   playingFile = playFile();
@@ -755,7 +758,7 @@ void freeze(bool manual = true) {
   if (applyingPause)return;
   KillTimer(controller, Unload);
   if (manual && !playerOpen() &&
-      ((covered && !posterPending && fs::exists(snapshot)) || sourceMissing())) {
+      ((covered && !posterPending && fs::exists(snapshot)) || sourcePending || sourceMissing())) {
     paused = true;
     finishPause();
     return;
@@ -892,11 +895,12 @@ void visibility() {
   if (batteryOverride && !posterPending) {
     if (parked)
       closePlayer();
+    status(L"Litely - paused for Energy Saver");
     return;
   }
   if (paused || source.empty())
     return;
-  if (!playerOpen() && sourceMissing()) {
+  if (!playerOpen() && (sourcePending || sourceMissing())) {
     recheckSource();
     SetTimer(controller, Recover, 5000, nullptr);
     return;
@@ -1008,7 +1012,7 @@ void activateSource(const fs::path &path) {
   directRejected.clear();
   source = path;
   recoveries = 0;
-  sourceGone = false;
+  sourceGone = sourcePending = false;
   preparePoster(true);
   position = 0;
   paused = covered = freezePending = false;
@@ -1283,8 +1287,14 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
       break;
     case SourceChecked:
       sourceChecking = false;
-      if (a && sourceGone) {
-        sourceGone = false;
+      if (a && (sourceGone || sourcePending)) {
+        sourceGone = sourcePending = false;
+        preparePoster(!paused);
+        updateBatteryCopy();
+        visibility();
+      } else if (sourcePending) {
+        sourcePending = false;
+        sourceGone = true;
         visibility();
       }
       return 0;
@@ -1342,6 +1352,11 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
       testPower = a != 0;
       [[fallthrough]];
     case WM_POWERBROADCAST:
+      if (a == PBT_POWERSETTINGCHANGE) {
+        auto setting = reinterpret_cast<POWERBROADCAST_SETTING *>(b);
+        if (setting->PowerSetting == GUID_ENERGY_SAVER_STATUS && setting->DataLength >= sizeof(DWORD))
+          energySaver = *reinterpret_cast<DWORD *>(setting->Data) != ENERGY_SAVER_OFF;
+      }
       updateBattery();
       updateBatteryCopy();
       updatePlayFile();
@@ -1553,6 +1568,11 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
       }
       if (a == UpdateTick)
         updateTick();
+      if (a == TrayRetry) {
+        static int tries = 0;
+        if (Shell_NotifyIcon(NIM_ADD, &icon) || Shell_NotifyIcon(NIM_MODIFY, &icon) || ++tries >= 150)
+          KillTimer(w, TrayRetry);
+      }
       if (a == Recover) {
         KillTimer(w, Recover);
         visibility();
@@ -1667,11 +1687,8 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int) {
                GetPrivateProfileInt(L"wallpaper", L"paused", 0, file.c_str());
       if (opened)
         position = 0;
-      if (!source.empty()) {
-        snapshot = posterPath(source);
-        if (!paused && fs::exists(source))
-          preparePoster(true);
-      }
+      // Checked off the UI thread once the tray is up: an offline network share takes about 20 seconds to answer.
+      sourcePending = !source.empty();
     }
     LocalFree(argv);
     WNDCLASS wc{};
@@ -1714,8 +1731,9 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int) {
       if (!icon.hIcon)
         throw HRESULT_FROM_WIN32(GetLastError());
       wcscpy_s(icon.szTip, L"Litely");
+      // At sign-in the taskbar may not be ready yet, so keep trying instead of giving up.
       if (!Shell_NotifyIcon(NIM_ADD, &icon))
-        throw E_FAIL;
+        SetTimer(controller, TrayRetry, 2000, nullptr);
       updateHooks();
       powerHook = RegisterPowerSettingNotification(
           controller, &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
@@ -1723,10 +1741,13 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int) {
           controller, &GUID_ACDC_POWER_SOURCE, DEVICE_NOTIFY_WINDOW_HANDLE);
       saverHook = RegisterPowerSettingNotification(
           controller, &GUID_POWER_SAVING_STATUS, DEVICE_NOTIFY_WINDOW_HANDLE);
+      energyHook = RegisterPowerSettingNotification(
+          controller, &GUID_ENERGY_SAVER_STATUS, DEVICE_NOTIFY_WINDOW_HANDLE);
       updateBattery();
-      updateBatteryCopy();
       WTSRegisterSessionNotification(controller, NOTIFY_FOR_THIS_SESSION);
       startUpdates();
+      if (sourcePending)
+        recheckSource();
       visibility();
       if (paused)
         status(L"Litely - paused");
@@ -1954,6 +1975,8 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int) {
     UnregisterPowerSettingNotification(acHook);
   if (saverHook)
     UnregisterPowerSettingNotification(saverHook);
+  if (energyHook)
+    UnregisterPowerSettingNotification(energyHook);
   if (powerHook)
     UnregisterPowerSettingNotification(powerHook);
   if (controller && IsWindow(controller))

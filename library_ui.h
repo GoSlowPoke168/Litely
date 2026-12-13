@@ -294,8 +294,9 @@ void fillRect(HDC dc,RECT r,COLORREF color){UiDC mapping(dc);panel(dc,r,color);}
 
 void updateBattery() {
   SYSTEM_POWER_STATUS power{};
-  bool next = batteryRule && GetSystemPowerStatus(&power) &&
-              power.ACLineStatus == 0 && power.SystemStatusFlag == 1;
+  // Before Windows 11 24H2 only battery saver existed, and it ran only on battery.
+  bool saver = energySaver >= 0 ? energySaver == 1 : GetSystemPowerStatus(&power) && power.SystemStatusFlag == 1;
+  bool next = batteryRule && saver;
   if (next == batteryOverride)
     return;
   batteryOverride = next;
@@ -2036,7 +2037,7 @@ const wchar_t *choiceDescription(int id){
                                       L"On battery, plays a 30 fps copy of wallpapers above 30 fps. The copy is made once, in the background.";
   return id==103?L"Resumes instantly when the desktop is uncovered. Keeps video memory reserved.":
          id==104?L"Releases video memory while paused or covered. Resuming takes a moment longer.":
-                 L"On battery with Energy Saver on, shows a still and releases video memory.";
+                 L"Whenever Windows Energy Saver is on, plugged in or on battery, shows a still and releases video memory.";
 }
 LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
   try {
