@@ -26,6 +26,16 @@
 
 Pick a video or GIF and Litely plays it behind your desktop icons, on every monitor. Your GPU does the decoding, playback stops whenever a window or game covers the desktop, and the whole app is one 0.8 MB program.
 
+> [!NOTE]
+> **Developer Note:** 
+> New Litely version incoming with major bug fixes, optimizations, and an automatic updater so you can always stay up to date with the latest version!
+> If you are on the older v1.0.1, please be on the lookout for this new update which will be dropping soon.
+>
+> If you love this project, please consider giving this repo a star ⭐ to help it reach more people. 
+> 
+> PS. The demo video will be done eventually (maybe)... I've been too lazy :/
+
+
 ## Litely vs Lively Wallpaper
 
 Blossom Island, a 1080p 60 fps sample that comes with Litely, as the wallpaper on two 1080p monitors. Shorter bars are better.
