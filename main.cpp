@@ -1047,6 +1047,7 @@ void selectFile() {
 #include "transcode.h"
 #include "update.h"
 #include "library_ui.h"
+#include "color_picker.h"
 bool menuOpen = false, menuDismissed = false;
 DWORD menuDismissTime = 0;
 // The tray menu's usage line, refreshed every second while the menu is open.
@@ -1098,6 +1099,7 @@ HFONT menuFont(bool heading = false) {
       DeleteObject(font), DeleteObject(bold);
     font = CreateFontIndirect(&metrics.lfMenuFont);
     metrics.lfMenuFont.lfWeight = FW_SEMIBOLD;
+    wcscpy_s(metrics.lfMenuFont.lfFaceName, weightedFace(metrics.lfMenuFont.lfFaceName, FW_SEMIBOLD).c_str());
     bold = CreateFontIndirect(&metrics.lfMenuFont);
     fontDpi = dpi;
   }

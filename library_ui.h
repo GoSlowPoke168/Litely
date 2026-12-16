@@ -65,7 +65,8 @@ struct UiDC {
 };
 constexpr COLORREF cWindow=RGB(25,27,37),cSidebar=RGB(23,25,35),cRaised=RGB(38,40,54),
   cHover=RGB(42,43,57),cLine=RGB(52,53,65),cInk=RGB(36,27,53),
-  cText=RGB(245,243,250),cSoft=RGB(217,215,225),cMuted=RGB(172,174,191),cDisabled=RGB(121,115,134);
+  cText=RGB(245,243,250),cSoft=RGB(217,215,225),cMuted=RGB(172,174,191),cDisabled=RGB(121,115,134),
+  cEdge=RGB(98,99,116),cSmall=RGB(196,198,212);
 // The accent and everything tinted by it; setAccent derives the family from one light color.
 constexpr COLORREF defaultAccent=RGB(215,196,255);
 COLORREF cAccent,cAccentHot,cAccentDown,cAccentOff,cAccentPress,cSelected,cSelectedLine;
@@ -83,7 +84,26 @@ constexpr COLORREF accentPresets[8]={RGB(215,196,255),RGB(169,199,255),RGB(143,2
                                      RGB(246,211,138),RGB(255,181,156),RGB(255,177,193),RGB(245,179,236)};
 int accentMode=0;
 RECT swatchRect(int k);
-COLORREF accentPick=defaultAccent;
+COLORREF accentPick=defaultAccent,accentCustom=CLR_INVALID;
+COLORREF hlsColor(double hue,double light,double saturation);
+// The accent fills buttons under dark text, so a custom color is lightened, keeping its hue, until that text stays readable.
+COLORREF readableAccent(COLORREF c){
+  auto linear=[](int v){double s=v/255.;return s<=.04045?s/12.92:std::pow((s+.055)/1.055,2.4);};
+  auto luminance=[&](COLORREF k){return .2126*linear(GetRValue(k))+.7152*linear(GetGValue(k))+.0722*linear(GetBValue(k));};
+  if(luminance(c)>=.45)return c;
+  double r=GetRValue(c)/255.,g=GetGValue(c)/255.,b=GetBValue(c)/255.;
+  double high=std::max({r,g,b}),low=std::min({r,g,b}),chroma=high-low,light=(high+low)/2,hue=0;
+  double saturation=chroma>0?chroma/(1-std::fabs(2*light-1)):0;
+  if(chroma>0)hue=(high==r?std::fmod((g-b)/chroma+6,6.):high==g?(b-r)/chroma+2:(r-g)/chroma+4)/6;
+  for(;light<.97;light+=.01){c=hlsColor(hue,light,saturation);if(luminance(c)>=.45)break;}
+  return c;
+}
+// The accent choice before the custom panel or eyedropper opened, restored if they are cancelled.
+struct AccentChoice{int mode;COLORREF pick;} accentBefore{};
+int colorAction=0;
+bool customChosen();
+void openColorPanel(COLORREF start);
+void startEyedropper();
 bool fontExists(const wchar_t *family){
   HDC dc=GetDC(nullptr);LOGFONT query{};query.lfCharSet=DEFAULT_CHARSET;wcscpy_s(query.lfFaceName,family);
   bool found=false;
@@ -144,6 +164,16 @@ void freeDrawingCaches(){
   if(shadeColumn)DeleteObject(shadeColumn);
   shadeColumn=nullptr;shadeTall=0;
 }
+// GDI fakes semibold by thickening Regular; the real Semibold face is a family of its own.
+std::wstring weightedFace(const wchar_t *family,int weight){
+  std::wstring face=family,semibold=(face+L" Semibold").substr(0,LF_FACESIZE-1);
+  return weight==FW_SEMIBOLD && fontExists(semibold.c_str())?semibold:face;
+}
+HFONT cachedFont(int size,int weight,const wchar_t *family){
+  HFONT &font=fontCache[{px(size),weight,family}];
+  if(!font)font=CreateFont(-px(size),0,0,0,weight,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,weightedFace(family,weight).c_str());
+  return font;
+}
 int paintText(HDC dc, const std::wstring &text, RECT rect, int size,
                COLORREF color, int weight=FW_NORMAL, UINT flags=DT_LEFT|DT_TOP|DT_SINGLELINE,
                const wchar_t *family=nullptr) {
@@ -151,11 +181,7 @@ int paintText(HDC dc, const std::wstring &text, RECT rect, int size,
   DeviceDC deviceDc(dc);
   rect={px(rect.left),px(rect.top),px(rect.right),px(rect.bottom)};
   if(!family)family=size>=24?displayFace():textFace();
-  HFONT &font=fontCache[{px(size),weight,family}];
-  if(!font)
-    font=CreateFont(-px(size), 0, 0, 0, weight, FALSE, FALSE, FALSE,
-                    DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, family);
-  auto old = SelectObject(dc, font);
+  auto old = SelectObject(dc, cachedFont(size,weight,family));
   SetTextColor(dc, color);
   SetBkMode(dc, TRANSPARENT);
   SIZE extent{};GetTextExtentPoint32(dc,text.c_str(),(int)text.size(),&extent);
@@ -187,6 +213,24 @@ void shadePreview(HDC dc,RECT box){
 }
 void paintIcon(HDC dc,const wchar_t *glyph,RECT box,int size,COLORREF color){
   paintText(dc,glyph,box,size,color,FW_NORMAL,DT_CENTER|DT_VCENTER|DT_SINGLELINE,iconFace());
+}
+// Centers the icon's ink on the middle of the lettering paintText draws in textBox (vertically centered unless textTop).
+void paintIcon(HDC dc,const wchar_t *glyph,RECT box,int size,COLORREF color,RECT textBox,int textSize,int textWeight=FW_NORMAL,bool textTop=false){
+  DeviceDC deviceDc(dc);
+  MAT2 identity{{0,1},{0,0},{0,0},{0,1}};
+  auto metrics=[&](wchar_t c){GLYPHMETRICS g{};GetGlyphOutline(dc,c,GGO_METRICS,&g,0,nullptr,&identity);return g;};
+  auto old=SelectObject(dc,cachedFont(textSize,textWeight,textSize>=24?displayFace():textFace()));
+  TEXTMETRIC text{};GetTextMetrics(dc,&text);
+  int top=px(textBox.top),baseline=top+(textTop?0:(px(textBox.bottom)-top-text.tmHeight)/2)+text.tmAscent;
+  float middle=baseline-(metrics(L'H').gmptGlyphOrigin.y+metrics(L'x').gmptGlyphOrigin.y)/4.f;
+  SelectObject(dc,cachedFont(size,FW_NORMAL,iconFace()));
+  TEXTMETRIC iconMetrics{};GetTextMetrics(dc,&iconMetrics);
+  auto ink=metrics(glyph[0]);
+  int cell=(int)lroundf(middle-(iconMetrics.tmAscent-ink.gmptGlyphOrigin.y+ink.gmBlackBoxY/2.f));
+  RECT r{px(box.left),cell,px(box.right),cell+iconMetrics.tmHeight};
+  SetTextColor(dc,color);SetBkMode(dc,TRANSPARENT);
+  DrawText(dc,glyph,-1,&r,DT_CENTER|DT_TOP|DT_SINGLELINE|DT_NOPREFIX);
+  SelectObject(dc,old);
 }
 void focusRing(HDC dc,RECT r,float radius){strokeRound(dc,r,cAccent,radius,2);}
 std::vector<std::unique_ptr<Gdiplus::Bitmap>> rowImages;
@@ -462,9 +506,9 @@ void drawButton(HDC dc,const DRAWITEMSTRUCT &d,RECT r,const ButtonStyle &style){
   fillRect(dc,r,style.background);
   if(style.primary)fillRound(dc,r,disabled?cAccentOff:down?cAccentDown:hot?cAccentHot:cAccent,7);
   else if(down || hot)fillRound(dc,r,down?cAccentPress:cHover,7);
-  if(style.outline && !disabled)strokeRound(dc,r,cLine,7,1);
+  if(style.outline && !disabled)strokeRound(dc,r,cEdge,7,1);
   wchar_t text[128];GetWindowText(d.hwndItem,text,128);
-  auto ink=disabled?cDisabled:style.primary?cInk:style.tint!=CLR_INVALID?style.tint:cSoft;
+  auto ink=disabled?cDisabled:style.primary?cInk:style.tint!=CLR_INVALID?style.tint:cText;
   RECT label=r;
   UINT align=DT_CENTER;
   if(style.icon){
@@ -474,8 +518,8 @@ void drawButton(HDC dc,const DRAWITEMSTRUCT &d,RECT r,const ButtonStyle &style){
       int textWidth=paintText(measure,text,{0,0,0,0},14,ink,FW_NORMAL,DT_CALCRECT|DT_SINGLELINE);
       DeleteDC(measure);start=(r.left+r.right-textWidth-24)/2;
     }
-    paintIcon(dc,style.icon,{start,r.top,start+16,r.bottom},14,ink);
     label.left=start+24;align=DT_LEFT;
+    paintIcon(dc,style.icon,{start,r.top,start+16,r.bottom},14,ink,label,14,style.primary?FW_SEMIBOLD:FW_NORMAL);
   }
   paintText(dc,text,label,14,ink,style.primary?FW_SEMIBOLD:FW_NORMAL,align|DT_VCENTER|DT_SINGLELINE);
   if((d.itemState&ODS_FOCUS) && !(d.itemState&ODS_NOFOCUSRECT) && keyboardCues(d.hwndItem))focusRing(dc,r,7);
@@ -627,14 +671,14 @@ void paintImport(HWND w,HDC dc){
   if(job.rate){swprintf_s(text,job.rate%1000?L"%.2f fps":L"%.0f fps",job.rate/1000.);add(text);}
   if(job.duration){auto s=job.duration/10000000;swprintf_s(text,L"%llu:%02llu",s/60,s%60);add(text);}
   if(job.bytes){bool gb=job.bytes>=1000000000,mb=job.bytes>=1000000;swprintf_s(text,gb?L"%.1f GB":mb?L"%.0f MB":L"%.0f KB",job.bytes/(gb?1e9:mb?1e6:1e3));add(text);}
-  paintText(dc,facts,{24,46,436,66},12,cMuted);
+  paintText(dc,facts,{24,46,436,66},12,cSmall);
   paintText(dc,L"Resolution",{24,86,436,106},13,cSoft,FW_SEMIBOLD);
   paintText(dc,L"Frame rate",{24,156,436,176},13,cSoft,FW_SEMIBOLD);
   paintText(dc,L"Playback",{24,226,436,246},13,cSoft,FW_SEMIBOLD);
   bool lowest=IsDlgButtonChecked(w,308)!=0;
   RECT box{24,296,436,452};
   fillRound(dc,box,cRaised,10);
-  paintText(dc,L"Estimated while playing, with the Library closed",{40,310,420,328},12,cMuted);
+  paintText(dc,L"Estimated while playing, with the Library closed",{40,310,420,328},12,cSmall);
   if(!job.width || !job.height || !job.rate){
     paintText(dc,L"Windows couldn't read this video's size or frame rate, so Litely can't estimate savings.",{40,336,420,400},13,cSoft,FW_NORMAL,DT_LEFT|DT_WORDBREAK);
   }else{
@@ -678,7 +722,7 @@ void paintImport(HWND w,HDC dc){
     if(fill.right>fill.left)fillRound(dc,fill,cAccent,2.5f);
   }else paintText(dc,lowest?L"Creates a larger copy that needs the least memory. Your original file is kept.":
                      convertChoice(w) || needsCopy(job.original)?L"Creates an H.264 playback copy in Litely's folder. Your original file is kept.":
-                                     L"Plays your file directly. Nothing is copied.",note,12,cMuted);
+                                     L"Plays your file directly. Nothing is copied.",note,12,cSmall);
 }
 void stopConversion(ImportJob &job,bool cancelled){
   if(job.copy){transcodeStop(*job.copy,cancelled);job.copy.reset();}
@@ -1110,10 +1154,11 @@ ULONGLONG libraryOpenedAt=0;
 double withoutCPU=-1,withoutRAM=0,withoutGPU=-1;
 void withoutWindow(double cpu,double ram,double gpu){
   if(cpu>=0)withoutCPU=cpu;
-  withoutRAM=ram;withoutGPU=gpu;
+  // An estimate a little below zero would print as "-0".
+  withoutRAM=std::max(0.,ram);withoutGPU=gpu;
   wchar_t reading[64];
   if(cpu>=0){swprintf_s(reading,L"%.1f%%",cpu);closedValues[0]=reading;}
-  swprintf_s(reading,L"≈ %.0f MiB",ram);closedValues[1]=reading;
+  swprintf_s(reading,L"≈ %.0f MiB",withoutRAM);closedValues[1]=reading;
   if(gpu>=0){swprintf_s(reading,L"%.0f MiB",gpu);closedValues[2]=reading;}
   else closedValues[2].clear();
 }
@@ -1237,12 +1282,58 @@ void refreshUpdateUi(){
   RECT client;GetClientRect(libraryWindow,&client);
   SendMessage(libraryWindow,WM_SIZE,SIZE_RESTORED,MAKELPARAM(client.right,client.bottom));
 }
-std::wstring updateStatusText(){
-  auto own=L"You have Litely "+versionText(ownVersion());
-  if(updates.checking)return own+L". Checking for updates…";
-  if(updates.step!=UpdateIdle)return own+L". Version "+versionText(updates.found.version)+L" is available.";
-  if(updates.checkFailed)return own+L". Couldn't check for updates.";
-  return updates.checked?own+L", the newest version.":own+L".";
+std::wstring checkedAgo(){
+  auto minutes=(_time64(nullptr)-updates.checkedAt)/60;
+  auto count=[](long long n,const wchar_t *unit){return std::to_wstring(n)+L" "+unit+(n==1?L"":L"s")+L" ago";};
+  return minutes<1?L"just now":minutes<60?count(minutes,L"minute"):minutes<1440?count(minutes/60,L"hour"):count(minutes/1440,L"day");
+}
+int measureText(const std::wstring &text,int size,int weight);
+int textHeight(const std::wstring &text,int size,int span){
+  HDC measure=CreateCompatibleDC(nullptr);auto old=SelectObject(measure,cachedFont(size,FW_NORMAL,textFace()));
+  RECT box{0,0,px(span),0};DrawText(measure,text.c_str(),-1,&box,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
+  SelectObject(measure,old);DeleteDC(measure);return MulDiv(box.bottom,96,libraryDpi)+1;
+}
+const wchar_t *choiceDescription(int id);
+// Settings rows grow with their wrapped description, and everything below them moves down.
+struct SettingsLayout{std::map<int,int> top,tall;int heading[5]{},divider[4]{},card=0,bottom=0;};
+SettingsLayout settingsRows;
+void layoutSettings(int cw){
+  constexpr int sections[5][2]={{103,104},{105,111},{112,113},{114,0},{115,0}};
+  SettingsLayout l;int y=176;
+  for(int s=0;s<5;s++){
+    if(s){l.divider[s-1]=y+12;y+=30;}
+    l.heading[s]=y;y+=30;
+    for(int id:sections[s])if(id){
+      int text=id==113?18:std::max(18,textHeight(choiceDescription(id),13,cw-sideWidth-100));
+      l.top[id]=y;l.tall[id]=31+text+19;y+=l.tall[id]+4;
+    }
+    y-=4;
+  }
+  l.card=y+16;l.bottom=l.card+92;
+  settingsRows=l;
+}
+// Settings' Updates row: the version, a status line under it, and one action that follows the state.
+struct UpdateCard{RECT card,action,link;std::wstring status;COLORREF tint;const wchar_t *label;bool primary,enabled;};
+UpdateCard updateCard(int cw,int scrolled){
+  UpdateCard c{};
+  c.card={sideWidth+28,settingsRows.card-scrolled,cw-28,settingsRows.card+68-scrolled};
+  c.tint=cMuted;c.label=L"Check now";c.enabled=!updates.checking;
+  auto step=updates.step;
+  if(step==UpdateFound){
+    c.status=L"Version "+versionText(updates.found.version)+L" is available";c.tint=cAccent;
+    c.label=canInstall()?L"Update":L"Download";c.primary=true;c.enabled=true;
+  }else if(step==UpdateDownloading || step==UpdateInstalling){
+    c.status=step==UpdateInstalling?L"Installing the update…":L"Downloading the update…";c.label=L"Update";c.primary=true;c.enabled=false;
+  }else if(step==UpdateFailed){
+    c.status=updates.problem;c.tint=RGB(255,181,156);c.label=L"Try again";c.enabled=true;
+  }else if(updates.checking)c.status=L"Checking for updates…";
+  else if(updates.checkFailed){c.status=L"Couldn't check for updates. Check your connection.";c.tint=RGB(255,181,156);c.label=L"Try again";}
+  else if(!updates.checkedAt)c.status=L"Not checked yet";
+  else c.status=(updates.upToDate?L"Up to date · checked ":L"Checked ")+checkedAgo();
+  int span=measureText(c.label,14,c.primary?FW_SEMIBOLD:FW_NORMAL)+32,link=measureText(L"Litely on GitHub",14,FW_NORMAL)+20;
+  c.action={c.card.right-16-span,c.card.top+17,c.card.right-16,c.card.top+51};
+  c.link={c.action.left-8-link,c.card.top+17,c.action.left-8,c.card.top+51};
+  return c;
 }
 HANDLE installerProcess=nullptr;
 void installUpdate(){
@@ -1285,7 +1376,8 @@ void updateMessage(WPARAM kind,LPARAM value){
     if(SUCCEEDED(check->result)){
       updates.checked=true;
       bool newer=check->info.version>ownVersion();
-      saveUpdateSetting(L"checkedAt",std::to_wstring(_time64(nullptr)));
+      updates.checkedAt=_time64(nullptr);updates.upToDate=!newer;
+      saveUpdateSetting(L"checkedAt",std::to_wstring(updates.checkedAt));
       saveUpdateSetting(L"newest",newer?versionText(check->info.version):L"");
       if(updates.step==UpdateIdle || updates.step==UpdateFound || updates.step==UpdateFailed){
         updates.found=check->info;
@@ -1319,7 +1411,12 @@ void updateTick(){
   if(updates.enabled && (pending || updateTesting || _time64(nullptr)-_wtoi64(at)>=86400))checkForUpdate();
 }
 void startUpdates(){
-  updates.enabled=GetPrivateProfileIntW(L"update",L"check",1,(folder/L"settings.ini").c_str())!=0;
+  auto file=(folder/L"settings.ini").wstring();
+  updates.enabled=GetPrivateProfileIntW(L"update",L"check",1,file.c_str())!=0;
+  wchar_t at[32]{},newest[32]{};
+  GetPrivateProfileStringW(L"update",L"checkedAt",L"0",at,32,file.c_str());
+  GetPrivateProfileStringW(L"update",L"newest",L"",newest,32,file.c_str());
+  updates.checkedAt=_wtoi64(at);updates.upToDate=!*newest;
   std::error_code ignored;fs::remove_all(updateFolder(),ignored);
   SetTimer(controller,UpdateTick,updateTesting?1000:60000,nullptr);
 }
@@ -1358,8 +1455,8 @@ Banner banner(int cw){
 double settingsOffset=0,settingsTarget=0;
 Clock::time_point settingsTick;
 bool settingsMoving=false;
-constexpr int settingsTop=116,settingsBottom=1104;
-int settingsLimit(int heightDip){return std::max(0,settingsBottom-heightDip);}
+constexpr int settingsTop=116;
+int settingsLimit(int heightDip){return std::max(0,settingsRows.bottom-heightDip);}
 // Device pixels of each Settings control hidden above the clip line; the control is shortened from the top
 // and draws its content shifted up by this much. A window region left the parent unable to repaint that strip.
 std::map<int,int> settingsCut;
@@ -1513,9 +1610,9 @@ std::unique_ptr<Gdiplus::Bitmap> readTile(const fs::path &path){
 }
 // The item on the desktop shows its status, then its format.
 void paintDetail(HDC buffer,int i,RECT r){
-  if(_wcsicmp(libraryFiles[i].c_str(),source.c_str())){paintText(buffer,videoDetails[i],r,12,cMuted);return;}
+  if(_wcsicmp(libraryFiles[i].c_str(),source.c_str())){paintText(buffer,videoDetails[i],r,12,cSmall);return;}
   int used=paintText(buffer,paused||batteryOverride?L"On desktop · paused":sourceGone?L"On desktop · not found":L"On desktop",r,12,cAccent);
-  if(!videoDetails[i].empty() && r.left+used<r.right)paintText(buffer,L" · "+videoDetails[i],{r.left+used,r.top,r.right,r.bottom},12,cMuted);
+  if(!videoDetails[i].empty() && r.left+used<r.right)paintText(buffer,L" · "+videoDetails[i],{r.left+used,r.top,r.right,r.bottom},12,cSmall);
 }
 void drawCell(HDC buffer,RECT r,int i,bool selected,bool hot,bool more,bool focus,bool grid){
   if(!grid){
@@ -1924,7 +2021,15 @@ LRESULT CALLBACK uiButtonProc(HWND w,UINT m,WPARAM a,LPARAM b,UINT_PTR,DWORD_PTR
   if(m==WM_ERASEBKGND)return 1;
   if(id==113 && m==WM_LBUTTONUP){
     POINT at{dip(GET_X_LPARAM(b)),dip(GET_Y_LPARAM(b)+settingsCut[113])};
-    for(int k=0;k<8;k++){RECT box=swatchRect(k);InflateRect(&box,3,3);if(PtInRect(&box,at))accentPick=accentPresets[k];}
+    for(int k=0;k<10;k++){
+      RECT box=swatchRect(k);InflateRect(&box,3,3);
+      if(!PtInRect(&box,at))continue;
+      if(k<8){accentPick=accentPresets[k];break;}
+      if(k==8 && accentCustom!=CLR_INVALID && !customChosen()){accentPick=accentCustom;break;}
+      accentBefore={accentMode,accentPick};
+      accentPick=k==8 && accentCustom!=CLR_INVALID?accentCustom:cAccent;
+      colorAction=k==8?1:2;
+    }
   }
   if(m==WM_LBUTTONDOWN)SendMessage(GetParent(w),WM_CHANGEUISTATE,MAKEWPARAM(UIS_SET,UISF_HIDEFOCUS),0);
   if(m==WM_MOUSEMOVE){
@@ -2017,15 +2122,32 @@ void loadAccent(){
   unsigned value=0;
   accentMode=wcscmp(text,L"auto") && swscanf_s(text,L"%x",&value)==1;
   if(accentMode)accentPick=RGB(value>>16&255,value>>8&255,value&255);
+  GetPrivateProfileStringW(L"wallpaper",L"accentCustom",L"",text,16,(folder/L"settings.ini").c_str());
+  accentCustom=swscanf_s(text,L"%x",&value)==1?RGB(value>>16&255,value>>8&255,value&255):CLR_INVALID;
 }
-RECT swatchRect(int k){return {40+k*34,36,66+k*34,62};}
+void saveCustomAccent(){
+  wchar_t text[16];
+  swprintf_s(text,L"%02x%02x%02x",GetRValue(accentCustom),GetGValue(accentCustom),GetBValue(accentCustom));
+  WritePrivateProfileStringW(L"wallpaper",L"accentCustom",text,(folder/L"settings.ini").c_str());
+}
+RECT swatchRect(int k){return k<8?RECT{40+k*34,36,66+k*34,62}:k==8?RECT{326,36,352,62}:RECT{360,36,386,62};}
+bool customChosen(){
+  return accentMode && accentCustom!=CLR_INVALID && accentPick==accentCustom &&
+         std::find(std::begin(accentPresets),std::end(accentPresets),accentPick)==std::end(accentPresets);
+}
+// Eight presets, then a short divider, the custom color (a plus until one is made) and the eyedropper.
 void drawSwatches(HDC dc,RECT r){
-  for(int k=0;k<8;k++){
+  for(int k=0;k<10;k++){
     RECT box=swatchRect(k);OffsetRect(&box,r.left,r.top);
-    if(accentMode && accentPick==accentPresets[k]){RECT ring=box;InflateRect(&ring,3,3);strokeRound(dc,ring,accentPresets[k],10,2);}
-    fillRound(dc,box,accentPresets[k],7);
-    strokeRound(dc,box,RGB(255,255,255),7,1,30);
+    bool custom=k==8 && accentCustom!=CLR_INVALID;
+    COLORREF fill=k<8?accentPresets[k]:accentCustom;
+    if(k<8?accentMode && accentPick==accentPresets[k]:k==8 && customChosen()){RECT ring=box;InflateRect(&ring,3,3);strokeRound(dc,ring,fill,10,2);}
+    if(k<8 || custom){fillRound(dc,box,fill,7);strokeRound(dc,box,RGB(255,255,255),7,1,30);continue;}
+    strokeRound(dc,box,cEdge,7,1);
+    paintIcon(dc,k==8?L"\uE710":L"\uEF3C",box,k==8?12:14,cText);
   }
+  UiDC mapping(dc);
+  panel(dc,{r.left+314,r.top+39,r.left+315,r.top+59},cLine);
 }
 const wchar_t *choiceDescription(int id){
   if(id==112){
@@ -2148,10 +2270,10 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       move(GetDlgItem(w,102),cw-28-actionWidth,sideFull?ch-48:hero+16,actionWidth,36);
       move(GetDlgItem(w,109),cw-28-actionWidth-108,hero+16,100,36);
       move(GetDlgItem(w,107),sideWidth+18,80,104,32);
+      layoutSettings(cw);
       settingsTarget=std::clamp(settingsTarget,0.,(double)settingsLimit(ch));
       settingsOffset=std::clamp(settingsOffset,0.,(double)settingsLimit(ch));
       int scrolled=(int)std::lround(settingsOffset);
-      const int rows[][2]={{103,206},{104,278},{105,406},{111,478},{112,614},{113,686},{114,822},{115,950}};
       // Hidden Settings rows are placed when Settings opens, not on every resize.
       if(settingsPage){
         auto place=[&](int id,int x,int y,int span,int tall){
@@ -2159,10 +2281,14 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
           settingsCut[id]=px(y+cut)-px(y);
           move(GetDlgItem(w,id),x,y+cut,span,tall-cut);
         };
-        for(auto &row:rows)place(row[0],sideWidth+20,row[1]-scrolled,cw-sideWidth-48,68);
-        int check=measureText(L"Check now",14,FW_NORMAL)+20,github=measureText(L"Litely on GitHub",14,FW_NORMAL)+20;
-        place(119,sideWidth+18,1052-scrolled,check,30);
-        place(120,sideWidth+18+check+4,1052-scrolled,github,30);
+        for(auto [id,top]:settingsRows.top)place(id,sideWidth+20,top-scrolled,cw-sideWidth-48,settingsRows.tall[id]);
+        auto card=updateCard(cw,0);
+        HWND action=GetDlgItem(w,119);
+        wchar_t now[32]{};GetWindowText(action,now,32);
+        if(wcscmp(now,card.label))SetWindowText(action,card.label);
+        if(!!IsWindowEnabled(action)!=card.enabled)EnableWindow(action,card.enabled);
+        place(119,card.action.left,card.action.top-scrolled,card.action.right-card.action.left,34);
+        place(120,card.link.left,card.link.top-scrolled,card.link.right-card.link.left,34);
       }
       {
         auto strip=banner(cw);
@@ -2255,6 +2381,12 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       // Sampled even while minimized or on Settings, because the tray shows the estimate.
       if (a == 1 && (IsIconic(w) || settingsPage))
         sampleStats();
+      if (a == 1 && settingsPage && !IsIconic(w)) {
+        RECT client;GetClientRect(w,&client);
+        auto card=updateCard(dip(client.right),(int)std::lround(settingsOffset));
+        RECT dirty{px(card.card.left),px(card.card.top),px(card.link.left),px(card.card.bottom)};
+        InvalidateRect(w,&dirty,FALSE);
+      }
       if (a == 1 && !IsIconic(w)) {
         static fs::path shownSource;static bool shownPaused=false,shownSaver=false,shownGone=false;
         refreshAccent();
@@ -2431,6 +2563,11 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
         refreshAccent();
         for (int choice : {112, 113})
           InvalidateRect(GetDlgItem(w, choice), nullptr, FALSE);
+        int action = std::exchange(colorAction, 0);
+        if (id == 113 && action == 1)
+          openColorPanel(accentPick);
+        else if (id == 113 && action == 2)
+          startEyedropper();
         return 0;
       }
       if (id == 103 || id == 104) {
@@ -2483,7 +2620,10 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
         return 0;
       }
       if (id == 119) {
-        checkForUpdate();
+        if (updates.step == UpdateFound || updates.step == UpdateFailed)
+          updatePrimary();
+        else
+          checkForUpdate();
         refreshUpdateUi();
         return 0;
       }
@@ -2536,8 +2676,8 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
         bool sidebar=id==101 || id==106 || id==108;
         COLORREF background=sidebar?cSidebar:id>=116 && id<=118?cRaised:cWindow;
         if(id==106 && settingsPage){fillRect(buffer,r,background);fillRound(buffer,r,cSelected,7);background=cSelected;}
-        bool link=id==101 || id==117 || id==119 || id==120;
-        ButtonStyle style{id==102 || id==116,background,glyph,id==106 || id==108,link?cAccent:CLR_INVALID,id==109 || id==118};
+        bool link=id==101 || id==117 || id==120,cardPrimary=id==119 && (updates.step==UpdateFound || updates.step==UpdateDownloading || updates.step==UpdateInstalling);
+        ButtonStyle style{id==102 || id==116 || cardPrimary,background,glyph,id==106 || id==108,link?cAccent:CLR_INVALID,id==109 || id==118 || (id==119 && !cardPrimary)};
         drawButton(buffer,*d,r,style);
         float fade=id==102 || id==109?(sideFull?barFade:previewOpacity):1;
         if(id==102 && playbackBusy()){
@@ -2594,7 +2734,7 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       paintText(dc,L"Litely",{66,16,236,50},22,cText,FW_SEMIBOLD,DT_LEFT|DT_VCENTER|DT_SINGLELINE,displayFace());
       if(auto strip=banner(r.right);strip.shown){
         fillRound(dc,strip.pill,cRaised,10);strokeRound(dc,strip.pill,cLine,10,1);
-        if(strip.icon.right>strip.icon.left)paintIcon(dc,strip.glyph,strip.icon,14,strip.tint);
+        if(strip.icon.right>strip.icon.left)paintIcon(dc,strip.glyph,strip.icon,14,strip.tint,strip.text,13);
         paintText(dc,strip.label,strip.text,13,cSoft,FW_NORMAL,DT_LEFT|DT_VCENTER|DT_SINGLELINE);
         if(updates.step==UpdateDownloading){
           fillRound(dc,strip.bar,cLine,2);
@@ -2618,7 +2758,7 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
         for(int k=2;k>=0;k--){
           const auto &value=k==0?cpuValue:k==1?ramValue:gpuValue;
           int used=paintText(dc,value,{edge-120,y,edge,y+36},13,mixColor(cWindow,cText,barFade),FW_SEMIBOLD,DT_RIGHT|DT_VCENTER|DT_SINGLELINE);
-          int label=paintText(dc,k==0?L"CPU":k==1?L"RAM":L"Video memory",{edge-used-116,y,edge-used-6,y+36},12,mixColor(cWindow,cMuted,barFade),FW_NORMAL,DT_RIGHT|DT_VCENTER|DT_SINGLELINE);
+          int label=paintText(dc,k==0?L"CPU":k==1?L"RAM":L"Video memory",{edge-used-116,y,edge-used-6,y+36},12,mixColor(cWindow,cSmall,barFade),FW_NORMAL,DT_RIGHT|DT_VCENTER|DT_SINGLELINE);
           edge-=used+6+label+22;
         }
         if(!source.empty() && edge>330){
@@ -2631,15 +2771,17 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
         int o=(int)std::lround(settingsOffset),saved=SaveDC(dc);
         IntersectClipRect(dc,0,px(settingsTop),pixels.right,pixels.bottom);
         paintText(dc,L"Settings",{left,118-o,right,158-o},28,cText,FW_SEMIBOLD);
-        paintText(dc,L"Performance",{left,176-o,right,198-o},15,cText,FW_SEMIBOLD);
-        paintText(dc,playbackPath.empty()?L"Playback starts with the next wallpaper":playbackPath,{left+120,178-o,right,198-o},13,cMuted,FW_NORMAL,DT_RIGHT|DT_SINGLELINE|DT_END_ELLIPSIS);
-        {UiDC mapping(dc);panel(dc,{left,358-o,right,359-o},cLine);panel(dc,{left,566-o,right,567-o},cLine);panel(dc,{left,774-o,right,775-o},cLine);panel(dc,{left,902-o,right,903-o},cLine);}
-        paintText(dc,L"Battery",{left,376-o,right,398-o},15,cText,FW_SEMIBOLD);
-        paintText(dc,L"Appearance",{left,584-o,right,606-o},15,cText,FW_SEMIBOLD);
-        paintText(dc,L"Accent color for buttons, highlights and selection",{left+120,586-o,right,606-o},13,cMuted,FW_NORMAL,DT_RIGHT|DT_SINGLELINE|DT_END_ELLIPSIS);
-        paintText(dc,L"Startup",{left,792-o,right,814-o},15,cText,FW_SEMIBOLD);
-        paintText(dc,L"Updates",{left,920-o,right,942-o},15,cText,FW_SEMIBOLD);
-        paintText(dc,updateStatusText(),{left,1028-o,right,1048-o},13,cMuted,FW_NORMAL,DT_LEFT|DT_SINGLELINE);
+        auto &l=settingsRows;
+        const wchar_t *headings[5]={L"Performance",L"Battery",L"Appearance",L"Startup",L"Updates"};
+        for(int k=0;k<5;k++)paintText(dc,headings[k],{left,l.heading[k]-o,right,l.heading[k]+22-o},15,cText,FW_SEMIBOLD);
+        paintText(dc,playbackPath.empty()?L"Playback starts with the next wallpaper":playbackPath,{left+120,l.heading[0]+2-o,right,l.heading[0]+22-o},13,cMuted,FW_NORMAL,DT_RIGHT|DT_SINGLELINE|DT_END_ELLIPSIS);
+        {UiDC mapping(dc);for(int y:l.divider)panel(dc,{left,y-o,right,y+1-o},cLine);}
+        paintText(dc,L"Accent color for buttons, highlights and selection",{left+120,l.heading[2]+2-o,right,l.heading[2]+22-o},13,cMuted,FW_NORMAL,DT_RIGHT|DT_SINGLELINE|DT_END_ELLIPSIS);
+        auto card=updateCard(r.right,o);
+        strokeRound(dc,card.card,cLine,10,1);
+        RECT words{card.card.left+16,card.card.top,card.link.left-12,card.card.bottom};
+        paintText(dc,L"Litely "+versionText(ownVersion()),{words.left,words.top+13,words.right,words.top+33},14,cText,FW_SEMIBOLD,DT_LEFT|DT_SINGLELINE);
+        paintText(dc,card.status,{words.left,words.top+36,words.right,words.top+56},13,card.tint,FW_NORMAL,DT_LEFT|DT_SINGLELINE);
         RestoreDC(dc,saved);
         if(int limit=settingsLimit(r.bottom)){
           int view=r.bottom-settingsTop,tall=std::max(28,view*view/(view+limit)),top=settingsTop+(int)((view-tall)*settingsOffset/limit);
@@ -2689,7 +2831,7 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
           if(titleHot){
             fillRound(dc,titleBox,RGB(255,255,255),10,22);
             strokeRound(dc,titleBox,RGB(255,255,255),10,1.5f,120);
-            paintIcon(dc,L"",{titleBox.right-40,titleBox.top,titleBox.right-12,titleBox.bottom},18,mixColor(cWindow,cText,previewOpacity));
+            paintIcon(dc,L"",{titleBox.right-40,titleBox.top,titleBox.right-12,titleBox.bottom},18,mixColor(cWindow,cText,previewOpacity),nameBox,34,FW_SEMIBOLD,true);
           }
         }else titleBox={};
         paintText(dc,name,nameBox,34,mixColor(cWindow,cText,previewOpacity),FW_SEMIBOLD);
@@ -2698,13 +2840,13 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
         const wchar_t *state=i<0?L"":!active?L"Not on desktop":batteryOverride?L"Paused for Energy Saver":paused?L"Paused":
                             sourceGone?L"Video not found":covered?L"Desktop covered":playingFile!=source?L"Playing · 30 fps on battery":L"Playing";
         const wchar_t *glyph=i<0?L"":!active?L"":playing?L"":L"";
-        paintIcon(dc,glyph,{left,hero+24,left+18,hero+44},14,playing?mixColor(cWindow,cAccent,previewOpacity):cSoft);
+        paintIcon(dc,glyph,{left,hero+16,left+18,hero+52},14,playing?mixColor(cWindow,cAccent,previewOpacity):cSoft,{left+26,hero+16,right,hero+52},13);
         paintText(dc,state,{left+26,hero+16,right-(!wcscmp(actionCaption(),L"Set wallpaper")?128:!wcscmp(actionCaption(),L"Resume")?96:88)-124,hero+52},13,mixColor(cWindow,cSoft,previewOpacity),FW_NORMAL,DT_VCENTER|DT_SINGLELINE);
         int divider=hero+68;
         {UiDC mapping(dc);panel(dc,{left,divider,right,divider+1},cLine);}
         int headingEnd=left+paintText(dc,L"Litely usage",{left,divider+18,right,divider+40},15,mixColor(cWindow,cText,previewOpacity),FW_SEMIBOLD);
         if(!source.empty())
-          paintText(dc,L"·  "+displayName(source),{headingEnd+10,divider+21,right,divider+40},12,mixColor(cWindow,cMuted,previewOpacity));
+          paintText(dc,L"·  "+displayName(source),{headingEnd+10,divider+21,right,divider+40},12,mixColor(cWindow,cSmall,previewOpacity));
         int col=(right-left)/3;
         // One wording for all three columns: the long one only when every column fits it.
         const wchar_t *without=L" without this window";
@@ -2714,16 +2856,16 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
           }
         for(int k=0;k<3;k++){
           int x=left+col*k;
-          if(k){UiDC mapping(dc);panel(dc,{x-1,divider+52,x,divider+112},cLine);x+=18;}
-          paintText(dc,k==0?L"CPU":k==1?L"RAM":L"Video memory",{x,divider+50,right,divider+68},12,mixColor(cWindow,cMuted,previewOpacity));
+          if(k){UiDC mapping(dc);panel(dc,{x-1,divider+52,x,divider+115},cLine);x+=18;}
+          paintText(dc,k==0?L"CPU":k==1?L"RAM":L"Video memory",{x,divider+50,right,divider+68},12,mixColor(cWindow,cSmall,previewOpacity));
           const auto &value=k==0?cpuValue:k==1?ramValue:gpuValue;
           size_t space=value.find(L' ');
           int end=x+paintText(dc,value.substr(0,space),{x,divider+68,right,divider+98},23,mixColor(cWindow,cText,previewOpacity),FW_SEMIBOLD,DT_LEFT|DT_TOP|DT_SINGLELINE,textFace());
           if(space!=std::wstring::npos)
-            paintText(dc,value.substr(space+1),{end+4,divider+78,right,divider+98},12,mixColor(cWindow,cMuted,previewOpacity));
-          paintText(dc,closedValues[k].empty()?L"":closedValues[k]+without,{x,divider+96,left+col*(k+1)-12,divider+112},12,mixColor(cWindow,cSoft,previewOpacity),FW_NORMAL,DT_LEFT|DT_TOP|DT_SINGLELINE|DT_END_ELLIPSIS);
+            paintText(dc,value.substr(space+1),{end+4,divider+78,right,divider+98},12,mixColor(cWindow,cSmall,previewOpacity));
+          paintText(dc,closedValues[k].empty()?L"":closedValues[k]+without,{x,divider+99,left+col*(k+1)-12,divider+115},12,mixColor(cWindow,cSoft,previewOpacity),FW_NORMAL,DT_LEFT|DT_TOP|DT_SINGLELINE|DT_END_ELLIPSIS);
         }
-        paintText(dc,savingsText,{left,divider+120,right,divider+154},12,mixColor(cWindow,cMuted,previewOpacity),FW_NORMAL,DT_LEFT|DT_WORDBREAK);
+        paintText(dc,savingsText,{left,divider+123,right,divider+157},12,mixColor(cWindow,cSmall,previewOpacity),FW_NORMAL,DT_LEFT|DT_WORDBREAK);
       }
       BitBlt(screen, 0, 0, pixels.right, pixels.bottom, dc, 0, 0, SRCCOPY);
       SelectObject(dc, old);

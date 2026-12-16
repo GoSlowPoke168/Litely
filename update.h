@@ -20,7 +20,8 @@ struct UpdateInfo {
 };
 struct UpdateStatus {
   UpdateStep step = UpdateIdle;
-  bool enabled = true, checking = false, checked = false, checkFailed = false;
+  bool enabled = true, checking = false, checked = false, checkFailed = false, upToDate = false;
+  __time64_t checkedAt = 0;
   UpdateInfo found;
   std::wstring problem;
   int percent = -1;
