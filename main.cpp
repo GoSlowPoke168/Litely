@@ -51,7 +51,7 @@ constexpr UINT Tray = WM_APP + 1, Media = WM_APP + 2, Visibility = WM_APP + 3,
                PosterApplied = WM_APP + 4, TestPower = WM_APP + 5,
                SourceChecked = WM_APP + 6;
 constexpr UINT_PTR Draw = 1, Inspect = 2, Unload = 3, Settled = 5, UsageTick = 6, Recover = 7,
-                   UpdateTick = 8, TrayRetry = 9, InstallWatch = 10;
+                   UpdateTick = 8, TrayRetry = 9, InstallWatch = 10, InstallStart = 11;
 constexpr UINT UsageItem = 98;
 HWND controller;
 HINSTANCE instance;
@@ -1586,6 +1586,18 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
       }
       if (a == InstallWatch)
         watchInstaller();
+      if (a == InstallStart) {
+        KillTimer(w, InstallStart);
+        if (updates.step == UpdateDownloading && updates.cancel) {
+          updates.step = UpdateFound;
+          refreshUpdateUi();
+        } else if (updates.step == UpdateDownloading) {
+          updates.step = UpdateInstalling;
+          refreshUpdateUi();
+          SetTimer(w, InstallStart, 900, nullptr);
+        } else if (updates.step == UpdateInstalling)
+          installUpdate();
+      }
       if (a == Inspect) {
         KillTimer(w, Inspect);
         inspectQueued = false;
@@ -1632,7 +1644,9 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int) {
   probe = argc == 4 && !wcscmp(argv[1], L"--probe");
   // Started by Windows at sign-in: stay in the tray even without a wallpaper.
   bool startup = argc == 2 && !wcscmp(argv[1], L"--startup");
-  bool opened = argc == 2 && !startup;
+  // Relaunched by an update that was started from the Library: open it again.
+  bool reopenLibrary = argc == 2 && !wcscmp(argv[1], L"--library");
+  bool opened = argc == 2 && !startup && !reopenLibrary;
   // --convert source destination height cap(0|1) lowest(0|1): the battery copy and tests; exits 0 when the copy was made, else the error.
   if (argc == 7 && !wcscmp(argv[1], L"--convert")) {
     Transcode copy;
@@ -1760,7 +1774,7 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int) {
       visibility();
       if (paused)
         status(L"Litely - paused");
-      if (source.empty() && !startup)
+      if ((source.empty() && !startup) || reopenLibrary)
         openLibrary();
     }
     MSG m;

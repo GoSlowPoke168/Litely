@@ -602,7 +602,8 @@ INT_PTR dialogTheme(HWND dialog,UINT message,WPARAM a,LPARAM b,DialogPainter pai
     HDC target=d.hDC;RECT bounds=d.rcItem;
     HDC dc=CreateCompatibleDC(target);HBITMAP bitmap=CreateCompatibleBitmap(target,bounds.right,bounds.bottom);
     auto old=SelectObject(dc,bitmap);
-    drawButton(dc,d,units(bounds),{d.CtlID==IDOK,cWindow,nullptr,false,CLR_INVALID,d.CtlID!=IDOK});
+    bool link=d.CtlID==321;
+    drawButton(dc,d,units(bounds),{d.CtlID==IDOK,cWindow,nullptr,false,link?cAccent:CLR_INVALID,d.CtlID!=IDOK && !link});
     BitBlt(target,0,0,bounds.right,bounds.bottom,dc,0,0,SRCCOPY);
     SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);
     return TRUE;
@@ -1366,10 +1367,15 @@ UpdateCard updateCard(int cw,int scrolled){
   return c;
 }
 HANDLE installerProcess=nullptr;
+bool whatsNewPending=false;
+fs::path whatsNewFile(){return folder/L"whats-new.txt";}
 void installUpdate(){
   auto setup=updateFolder()/L"Litely-Update.exe";
+  // Remembered so the relaunched Litely can say what changed, once it is running the new version.
+  saveUpdateSetting(L"installing",versionText(updates.found.version));
+  {std::ofstream notes(whatsNewFile(),std::ios::binary);notes<<updates.found.notes;}
   bool startup=!RegGetValueW(HKEY_CURRENT_USER,runKey().c_str(),L"Litely",RRF_RT_REG_SZ,nullptr,nullptr,nullptr);
-  std::wstring line=L"\""+setup.wstring()+L"\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RELAUNCH=1 /WAITPID="+
+  std::wstring line=L"\""+setup.wstring()+L"\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RELAUNCH="+std::wstring(libraryWindow?L"library":L"1")+L" /WAITPID="+
                     std::to_wstring(GetCurrentProcessId())+L" /MERGETASKS=\""+(startup?L"startup":L"!startup")+L"\"";
   STARTUPINFOW start{sizeof start};PROCESS_INFORMATION child{};
   if(!CreateProcessW(setup.c_str(),line.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&start,&child)){
@@ -1421,9 +1427,9 @@ void updateMessage(WPARAM kind,LPARAM value){
       updates.step=UpdateFailed;
       updates.problem=result==NTE_BAD_SIGNATURE?L"The download didn't pass its check.":L"Couldn't download the update.";
     }else{
-      updates.step=UpdateInstalling;refreshUpdateUi();
-      if(libraryWindow)UpdateWindow(libraryWindow);
-      installUpdate();return;
+      // A fast download would only flash: the full bar shows briefly, then "Installing" before Litely closes.
+      updates.percent=100;refreshUpdateUi();
+      SetTimer(controller,InstallStart,500,nullptr);return;
     }
   }
   refreshUpdateUi();
@@ -1446,14 +1452,128 @@ void startUpdates(){
   wchar_t at[32]{},newest[32]{};
   GetPrivateProfileStringW(L"update",L"checkedAt",L"0",at,32,file.c_str());
   GetPrivateProfileStringW(L"update",L"newest",L"",newest,32,file.c_str());
-  updates.checkedAt=_wtoi64(at);updates.upToDate=!*newest;
+  Version waiting{};std::string newestText;
+  for(wchar_t c:std::wstring(newest))newestText+=char(c);
+  updates.checkedAt=_wtoi64(at);updates.upToDate=!*newest || (parseVersion(newestText,waiting) && !(waiting>ownVersion()));
+  wchar_t installing[32]{};
+  GetPrivateProfileStringW(L"update",L"installing",L"",installing,32,file.c_str());
   std::error_code ignored;fs::remove_all(updateFolder(),ignored);
+  if(*installing){
+    saveUpdateSetting(L"installing",L"");
+    whatsNewPending=installing==versionText(ownVersion());
+    if(!whatsNewPending)fs::remove(whatsNewFile(),ignored);
+  }
   SetTimer(controller,UpdateTick,updateTesting?1000:60000,nullptr);
 }
 int measureText(const std::wstring &text,int size,int weight){
   HDC measure=CreateCompatibleDC(nullptr);
   int span=paintText(measure,text,{0,0,0,0},size,0,weight,DT_CALCRECT|DT_SINGLELINE);
   DeleteDC(measure);return span;
+}
+// After an update: the release notes, as headings, bullets and paragraphs, up to the download section.
+struct NoteLine{int kind;std::wstring text;};
+std::vector<NoteLine> whatsNew;
+std::vector<NoteLine> readNotes(const std::string &markdown){
+  std::vector<NoteLine> lines;
+  std::istringstream in(markdown);std::string raw;
+  while(std::getline(in,raw)){
+    if(!raw.empty() && raw.back()=='\r')raw.pop_back();
+    std::wstring line(MultiByteToWideChar(CP_UTF8,0,raw.data(),(int)raw.size(),nullptr,0),L'\0');
+    MultiByteToWideChar(CP_UTF8,0,raw.data(),(int)raw.size(),line.data(),(int)line.size());
+    size_t first=line.find_first_not_of(L" \t");
+    if(first==std::wstring::npos){if(!lines.empty() && lines.back().kind!=3)lines.push_back({3,L""});continue;}
+    line=line.substr(first);
+    if(!line.compare(0,3,L"```"))break;
+    int kind=0;
+    if(line[0]==L'#'){
+      size_t text=line.find_first_not_of(L"# ");
+      if(text==std::wstring::npos)continue;
+      kind=1;line=line.substr(text);
+    }
+    else if(line.size()>1 && (line[0]==L'-' || line[0]==L'*') && line[1]==L' '){kind=2;line=line.substr(2);}
+    if(kind==1 && (!_wcsnicmp(line.c_str(),L"Download",8) || !_wcsnicmp(line.c_str(),L"Checksum",8)))break;
+    static const std::wregex link(LR"(\[([^\]]*)\]\([^)]*\))"),marks(LR"(\*\*|__|`)");
+    line=std::regex_replace(std::regex_replace(line,link,L"$1"),marks,L"");
+    lines.push_back({kind,line});
+  }
+  while(!lines.empty() && lines.back().kind==3)lines.pop_back();
+  return lines;
+}
+constexpr int whatsNewWide=460,whatsNewMost=340,bannerTall=150,notesTop=16+bannerTall+16;
+std::unique_ptr<Gdiplus::Bitmap> whatsNewArt;
+// Draws, or with dc null measures, the notes from top; returns the height used, stopping at limit.
+int paintNotes(HDC dc,int top,int limit){
+  int y=top;
+  HDC measure=CreateCompatibleDC(nullptr);
+  for(auto &line:whatsNew){
+    if(line.kind==3){y+=6;continue;}
+    int indent=line.kind==2?16:0,size=line.kind==1?14:13,weight=line.kind==1?FW_SEMIBOLD:FW_NORMAL;
+    if(line.kind==1 && y>top)y+=8;
+    RECT box{28+indent,y,whatsNewWide-28,y};
+    {DeviceDC devicePixels(measure);auto old=SelectObject(measure,cachedFont(size,weight,textFace()));
+     RECT pixels{0,0,px(box.right-box.left),0};DrawText(measure,line.text.c_str(),-1,&pixels,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
+     box.bottom=y+dip(pixels.bottom)+1;SelectObject(measure,old);}
+    if(box.bottom>limit){
+      if(dc)paintText(dc,L"…",{28,y,whatsNewWide-28,y+20},13,cMuted);
+      y+=20;break;
+    }
+    if(dc){
+      if(line.kind==2)fillRound(dc,{30,y+7,35,y+12},cAccent,2.5f);
+      paintText(dc,line.text,box,size,line.kind==1?cText:line.kind==2?cSoft:cMuted,weight,DT_LEFT|DT_WORDBREAK);
+    }
+    y=box.bottom+(line.kind==1?2:6);
+  }
+  DeleteDC(measure);
+  return y-top;
+}
+// The current wallpaper as a banner, as in the Library's preview, with the new version over it.
+void paintWhatsNew(HWND,HDC dc){
+  RECT banner{16,16,whatsNewWide-16,16+bannerTall};
+  if(whatsNewArt){drawCover(dc,whatsNewArt.get(),banner);shadePreview(dc,{banner.left,banner.bottom-110,banner.right,banner.bottom});}
+  else fillRound(dc,banner,cRaised,12);
+  roundCorners(dc,banner,12,cWindow);
+  paintText(dc,L"Updated just now",{banner.left+18,banner.bottom-66,banner.right-18,banner.bottom-48},13,RGB(227,222,233));
+  paintText(dc,L"Litely "+versionText(ownVersion()),{banner.left+18,banner.bottom-48,banner.right-18,banner.bottom-10},28,cText,FW_SEMIBOLD);
+  if(whatsNew.empty())paintText(dc,L"See what changed in this version on GitHub.",{28,notesTop,whatsNewWide-28,notesTop+20},13,cMuted);
+  else paintNotes(dc,notesTop,notesTop+whatsNewMost);
+}
+int whatsNewFooter=0;
+void paintWhatsNewDialog(HWND w,HDC dc){
+  paintWhatsNew(w,dc);
+  UiDC mapping(dc);
+  panel(dc,{0,whatsNewFooter,whatsNewWide,whatsNewFooter+1},cRaised);
+}
+INT_PTR CALLBACK whatsNewProc(HWND w,UINT m,WPARAM a,LPARAM b){
+  if(m==WM_INITDIALOG){
+    DpiScope scale(GetDpiForWindow(w));
+    int notes=whatsNew.empty()?20:std::min(paintNotes(nullptr,notesTop,notesTop+whatsNewMost),whatsNewMost+20);
+    whatsNewFooter=notesTop+notes+14;
+    int tall=whatsNewFooter+14+36+18,link=measureText(L"Full notes on GitHub",14,FW_NORMAL)+20;
+    sizeDialog(w,whatsNewWide,tall);
+    placeDip(w,IDOK,whatsNewWide-24-96,whatsNewFooter+14,96,36);placeDip(w,321,18,whatsNewFooter+14,link,36);
+    std::error_code ignored;
+    if(!source.empty() && fs::exists(artworkPath(source),ignored))whatsNewArt=readArtwork(artworkPath(source));
+  }
+  if(auto result=dialogTheme(w,m,a,b,paintWhatsNewDialog))return result;
+  if(m==WM_INITDIALOG){SetFocus(GetDlgItem(w,IDOK));return FALSE;}
+  if(m==WM_COMMAND && LOWORD(a)==321){
+    std::wstring page=repoPage+std::wstring(L"/releases/tag/v")+versionText(ownVersion());
+    ShellExecuteW(nullptr,L"open",page.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return TRUE;
+  }
+  if(m==WM_COMMAND && (LOWORD(a)==IDOK || LOWORD(a)==IDCANCEL)){EndDialog(w,IDOK);return TRUE;}
+  if(m==WM_DESTROY)whatsNewArt.reset();
+  return FALSE;
+}
+constexpr UINT ShowWhatsNew=WM_APP+31;
+void showWhatsNew(HWND owner){
+  if(!whatsNewPending)return;
+  whatsNewPending=false;
+  std::ifstream in(whatsNewFile(),std::ios::binary);
+  std::string markdown((std::istreambuf_iterator<char>(in)),{});in.close();
+  std::error_code ignored;fs::remove(whatsNewFile(),ignored);
+  whatsNew=readNotes(markdown);
+  DialogBoxParam(instance,MAKEINTRESOURCE(320),owner,whatsNewProc,0);
+  whatsNew.clear();
 }
 // The update banner at the right of the Library's top bar, in layout units; its buttons are child windows.
 struct Banner{bool shown=false;RECT pill{},icon{},text{},bar{},primary{},link{},cancel{};std::wstring label;const wchar_t *glyph=L"",*action=nullptr;COLORREF tint=0;};
@@ -2442,6 +2562,9 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
         InvalidateRect(w,&art,FALSE);
       }
       return 0;
+    case ShowWhatsNew:
+      showWhatsNew(w);
+      return 0;
     case PreviewReady:
       if(a==previewRequest){
         int i=selectedIndex();
@@ -3063,4 +3186,5 @@ void openLibrary(bool settings = false) {
   DwmFlush();
   cloak=FALSE;DwmSetWindowAttribute(libraryWindow,DWMWA_CLOAK,&cloak,sizeof cloak);
   SetForegroundWindow(libraryWindow);
+  if(whatsNewPending)PostMessage(libraryWindow,ShowWhatsNew,0,0);
 }

@@ -16,7 +16,7 @@ enum UpdateStep { UpdateIdle, UpdateFound, UpdateDownloading, UpdateInstalling, 
 struct UpdateInfo {
   Version version{};
   std::wstring page, installer;
-  std::string digest;
+  std::string digest, notes;
 };
 struct UpdateStatus {
   UpdateStep step = UpdateIdle;
@@ -115,12 +115,35 @@ struct JsonReader {
       }
       if (++at == end)
         return false;
-      // Only plain ASCII fields are used, so \u escapes are kept as a placeholder.
+      // \u escapes become UTF-8, joining surrogate pairs; the release notes may hold any text.
       if (*at == 'u') {
-        if (end - at < 5)
+        auto unit = [&](const char *p, unsigned &value) {
+          value = 0;
+          for (int k = 0; k < 4; k++) {
+            char c = p[k];
+            int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+            if (digit < 0)
+              return false;
+            value = value * 16 + digit;
+          }
+          return true;
+        };
+        unsigned code = 0, low = 0;
+        if (end - at < 5 || !unit(at + 1, code))
           return false;
         at += 4;
-        out += '?';
+        if (code >= 0xD800 && code < 0xDC00 && end - at >= 7 && at[1] == '\\' && at[2] == 'u' && unit(at + 3, low) && low >= 0xDC00 && low < 0xE000) {
+          code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+          at += 6;
+        }
+        if (code < 0x80)
+          out += char(code);
+        else if (code < 0x800)
+          out += char(0xC0 | code >> 6), out += char(0x80 | (code & 63));
+        else if (code < 0x10000)
+          out += char(0xE0 | code >> 12), out += char(0x80 | (code >> 6 & 63)), out += char(0x80 | (code & 63));
+        else
+          out += char(0xF0 | code >> 18), out += char(0x80 | (code >> 12 & 63)), out += char(0x80 | (code >> 6 & 63)), out += char(0x80 | (code & 63));
       } else
         out += *at == 'n' ? '\n' : *at == 't' ? '\t' : *at == 'r' ? '\r' : *at == 'b' ? '\b' : *at == 'f' ? '\f' : *at;
     }
@@ -279,6 +302,7 @@ HRESULT readRelease(const std::string &body, UpdateInfo &info) {
   if (!parseVersion(tag, info.version))
     return E_INVALIDARG;
   info.page = repoPage + std::wstring(L"/releases/tag/") + std::wstring(tag.begin(), tag.end());
+  info.notes = root.string("body");
   auto assets = root.get("assets");
   for (size_t i = 0; assets && i < assets->items.size(); i++) {
     auto &asset = assets->items[i];

@@ -135,9 +135,12 @@ procedure DeinitializeSetup;
 var
   Code: Integer;
 begin
-  if ExpandConstant('{param:RELAUNCH|0}') = '1' then
+  if ExpandConstant('{param:RELAUNCH|0}') <> '0' then
     try
-      Exec(ExpandConstant('{app}\Litely.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
+      if ExpandConstant('{param:RELAUNCH|0}') = 'library' then
+        Exec(ExpandConstant('{app}\Litely.exe'), '--library', '', SW_SHOWNORMAL, ewNoWait, Code)
+      else
+        Exec(ExpandConstant('{app}\Litely.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
     except
     end;
 end;
