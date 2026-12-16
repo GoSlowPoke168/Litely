@@ -51,7 +51,7 @@ constexpr UINT Tray = WM_APP + 1, Media = WM_APP + 2, Visibility = WM_APP + 3,
                PosterApplied = WM_APP + 4, TestPower = WM_APP + 5,
                SourceChecked = WM_APP + 6;
 constexpr UINT_PTR Draw = 1, Inspect = 2, Unload = 3, Settled = 5, UsageTick = 6, Recover = 7,
-                   UpdateTick = 8, TrayRetry = 9;
+                   UpdateTick = 8, TrayRetry = 9, InstallWatch = 10;
 constexpr UINT UsageItem = 98;
 HWND controller;
 HINSTANCE instance;
@@ -82,6 +82,8 @@ bool mediaStarted = false, applyingPause = false, resumeAfterPause = false;
 std::thread pauseWorker;
 bool inspectQueued = false, probe = false, layoutDirty = true;
 unsigned generation = 0, frames = 0, recoveries = 0;
+// Set while a lost GPU device waits for the Recover timer, so window events don't spend the retries at once.
+bool recovering = false;
 double position = 0;
 fs::path source, folder, snapshot;
 std::wofstream report;
@@ -678,6 +680,7 @@ void draw() {
   }
   if (!presented) {
     presented = true;
+    recoveries = 0;
     for (auto &d : displays)
       if (d.visible)
         ShowWindow(d.window, SW_SHOWNOACTIVATE);
@@ -898,7 +901,7 @@ void visibility() {
     status(L"Litely - paused for Energy Saver");
     return;
   }
-  if (paused || source.empty())
+  if (paused || source.empty() || recovering)
     return;
   if (!playerOpen() && (sourcePending || sourceMissing())) {
     recheckSource();
@@ -1219,6 +1222,7 @@ void failed(HRESULT h, bool retry = true) {
   }
   if (retry && lost && !probe && recoveries < 5) {
     ++recoveries;
+    recovering = true;
     closePlayer();
     SetTimer(controller, Recover, 2000, nullptr);
     status(L"Litely - restarting playback");
@@ -1575,8 +1579,11 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
       }
       if (a == Recover) {
         KillTimer(w, Recover);
+        recovering = false;
         visibility();
       }
+      if (a == InstallWatch)
+        watchInstaller();
       if (a == Inspect) {
         KillTimer(w, Inspect);
         inspectQueued = false;

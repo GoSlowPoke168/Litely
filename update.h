@@ -220,7 +220,7 @@ HRESULT httpGet(const std::wstring &url, const wchar_t *accept,
         WinHttpCloseHandle(h);
     }
   };
-  wchar_t host[256], path[2048], extra[2048];
+  wchar_t host[256]{}, path[2048]{}, extra[2048]{};
   URL_COMPONENTS parts{sizeof parts};
   parts.lpszHostName = host;
   parts.dwHostNameLength = 256;
@@ -352,6 +352,9 @@ void downloadUpdate() {
           return out && got < (512ull << 20);
         });
       out.close();
+      // The transfer also stops for a failed write or an oversized file, which are failures, not a cancel.
+      if (result == E_ABORT && !updates.cancel)
+        result = got >= (512ull << 20) ? HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) : HRESULT_FROM_WIN32(ERROR_WRITE_FAULT);
       if (SUCCEEDED(result) && !out)
         result = HRESULT_FROM_WIN32(ERROR_WRITE_FAULT);
       if (SUCCEEDED(result) && hash.hex() != digest)

@@ -78,7 +78,6 @@ Root: HKCU; Subkey: "{#RunKey}"; ValueType: string; ValueName: "Litely"; ValueDa
 
 [Run]
 Filename: "{app}\Litely.exe"; Description: "Launch Litely"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\Litely.exe"; Flags: nowait; Check: Relaunch
 
 [Code]
 // Closing Litely's hidden controller window makes it save its state and exit.
@@ -130,16 +129,23 @@ begin
   end;
 end;
 
-// Litely's own update reopens it when done; other silent installs leave it closed.
-function Relaunch: Boolean;
+// Litely's own update reopens it whether or not the install succeeded; other silent installs leave it closed.
+// A second copy started while Litely still runs exits at once.
+procedure DeinitializeSetup;
+var
+  Code: Integer;
 begin
-  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+  if ExpandConstant('{param:RELAUNCH|0}') = '1' then
+    try
+      Exec(ExpandConstant('{app}\Litely.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
+    except
+    end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  WaitForLitely;
   CloseLitely;
+  WaitForLitely;
   Result := '';
 end;
 

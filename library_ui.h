@@ -1244,6 +1244,7 @@ std::wstring updateStatusText(){
   if(updates.checkFailed)return own+L". Couldn't check for updates.";
   return updates.checked?own+L", the newest version.":own+L".";
 }
+HANDLE installerProcess=nullptr;
 void installUpdate(){
   auto setup=updateFolder()/L"Litely-Update.exe";
   bool startup=!RegGetValueW(HKEY_CURRENT_USER,runKey().c_str(),L"Litely",RRF_RT_REG_SZ,nullptr,nullptr,nullptr);
@@ -1253,9 +1254,18 @@ void installUpdate(){
   if(!CreateProcessW(setup.c_str(),line.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&start,&child)){
     updates.step=UpdateFailed;updates.problem=L"Couldn't start the installer.";refreshUpdateUi();return;
   }
-  CloseHandle(child.hThread);CloseHandle(child.hProcess);
-  // The installer waits for this process to end, replaces Litely and starts it again.
-  DestroyWindow(controller);
+  CloseHandle(child.hThread);
+  // The installer closes Litely when it is ready to replace it; until then Litely keeps playing and watches it.
+  installerProcess=child.hProcess;
+  SetTimer(controller,InstallWatch,1000,nullptr);
+}
+// An installer that ends while Litely still runs never got as far as replacing it.
+void watchInstaller(){
+  if(!installerProcess || WaitForSingleObject(installerProcess,0)!=WAIT_OBJECT_0)return;
+  KillTimer(controller,InstallWatch);
+  CloseHandle(installerProcess);installerProcess=nullptr;
+  updates.step=UpdateFailed;updates.problem=L"The update didn't install.";
+  refreshUpdateUi();
 }
 void updatePrimary(){
   if(updates.step!=UpdateFound && updates.step!=UpdateFailed)return;
