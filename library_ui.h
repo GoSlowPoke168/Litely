@@ -1360,22 +1360,15 @@ Clock::time_point settingsTick;
 bool settingsMoving=false;
 constexpr int settingsTop=116,settingsBottom=1104;
 int settingsLimit(int heightDip){return std::max(0,settingsBottom-heightDip);}
+// Device pixels of each Settings control hidden above the clip line; the control is shortened from the top
+// and draws its content shifted up by this much. A window region left the parent unable to repaint that strip.
+std::map<int,int> settingsCut;
 void clipSettings(){
-  // Setting a region recalculates the window, so it only happens when the clip actually changes.
-  static SIZE clipped[10];static HWND clippedRow[10];
-  int k=0;
   for(int id:{103,104,105,111,112,113,114,115,119,120}){
     HWND row=GetDlgItem(libraryWindow,id);
     RECT box;GetWindowRect(row,&box);MapWindowPoints(nullptr,libraryWindow,(POINT*)&box,2);
     bool show=settingsPage && box.bottom>px(settingsTop);
-    if(!!IsWindowVisible(row)!=show)ShowWindow(row,show?SW_SHOWNA:SW_HIDE);
-    int cut=px(settingsTop)-box.top;
-    SIZE want=show && cut>0?SIZE{cut,box.right-box.left}:SIZE{0,0};
-    if(row!=clippedRow[k] || want.cx!=clipped[k].cx || want.cy!=clipped[k].cy){
-      SetWindowRgn(row,want.cx?CreateRectRgn(0,cut,box.right-box.left,box.bottom-box.top):nullptr,FALSE);
-      clipped[k]=want;clippedRow[k]=row;
-    }
-    k++;
+    if(!!(GetWindowLongPtr(row,GWL_STYLE)&WS_VISIBLE)!=show)ShowWindow(row,show?SW_SHOWNA:SW_HIDE);
   }
 }
 void scrollSettings(double target){
@@ -1930,7 +1923,7 @@ LRESULT CALLBACK uiButtonProc(HWND w,UINT m,WPARAM a,LPARAM b,UINT_PTR,DWORD_PTR
   // These controls paint every pixel themselves, so an erase would only flash the old background.
   if(m==WM_ERASEBKGND)return 1;
   if(id==113 && m==WM_LBUTTONUP){
-    POINT at{dip(GET_X_LPARAM(b)),dip(GET_Y_LPARAM(b))};
+    POINT at{dip(GET_X_LPARAM(b)),dip(GET_Y_LPARAM(b)+settingsCut[113])};
     for(int k=0;k<8;k++){RECT box=swatchRect(k);InflateRect(&box,3,3);if(PtInRect(&box,at))accentPick=accentPresets[k];}
   }
   if(m==WM_LBUTTONDOWN)SendMessage(GetParent(w),WM_CHANGEUISTATE,MAKEWPARAM(UIS_SET,UISF_HIDEFOCUS),0);
@@ -2161,10 +2154,15 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       const int rows[][2]={{103,206},{104,278},{105,406},{111,478},{112,614},{113,686},{114,822},{115,950}};
       // Hidden Settings rows are placed when Settings opens, not on every resize.
       if(settingsPage){
-        for(auto &row:rows)move(GetDlgItem(w,row[0]),sideWidth+20,row[1]-scrolled,cw-sideWidth-48,68);
+        auto place=[&](int id,int x,int y,int span,int tall){
+          int cut=std::clamp(settingsTop-y,0,tall);
+          settingsCut[id]=px(y+cut)-px(y);
+          move(GetDlgItem(w,id),x,y+cut,span,tall-cut);
+        };
+        for(auto &row:rows)place(row[0],sideWidth+20,row[1]-scrolled,cw-sideWidth-48,68);
         int check=measureText(L"Check now",14,FW_NORMAL)+20,github=measureText(L"Litely on GitHub",14,FW_NORMAL)+20;
-        move(GetDlgItem(w,119),sideWidth+18,1052-scrolled,check,30);
-        move(GetDlgItem(w,120),sideWidth+18+check+4,1052-scrolled,github,30);
+        place(119,sideWidth+18,1052-scrolled,check,30);
+        place(120,sideWidth+18+check+4,1052-scrolled,github,30);
       }
       {
         auto strip=banner(cw);
@@ -2507,14 +2505,15 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       auto &draw=*reinterpret_cast<NMCUSTOMDRAW*>(b);
       if(draw.dwDrawStage!=CDDS_PREPAINT)return CDRF_DODEFAULT;
       RECT bounds;GetClientRect(header->hwndFrom,&bounds);
-      HDC dc=CreateCompatibleDC(draw.hdc);HBITMAP bitmap=CreateCompatibleBitmap(draw.hdc,bounds.right,bounds.bottom);
+      int id=(int)header->idFrom,cut=settingsCut[id];
+      RECT full{0,0,bounds.right,bounds.bottom+cut};
+      HDC dc=CreateCompatibleDC(draw.hdc);HBITMAP bitmap=CreateCompatibleBitmap(draw.hdc,full.right,full.bottom);
       auto old=SelectObject(dc,bitmap);
       wchar_t label[128];GetWindowText(header->hwndFrom,label,128);
-      int id=(int)header->idFrom;
-      drawChoice(dc,units(bounds),label,choiceDescription(id),SendMessage(header->hwndFrom,BM_GETCHECK,0,0)==BST_CHECKED,
+      drawChoice(dc,units(full),label,choiceDescription(id),SendMessage(header->hwndFrom,BM_GETCHECK,0,0)==BST_CHECKED,
                  id==105 || id==111 || id==114 || id==115,true,hovered(header->hwndFrom),(draw.uItemState&CDIS_FOCUS) && keyboardCues(header->hwndFrom),cWindow);
-      if(id==113)drawSwatches(dc,units(bounds));
-      BitBlt(draw.hdc,0,0,bounds.right,bounds.bottom,dc,0,0,SRCCOPY);
+      if(id==113)drawSwatches(dc,units(full));
+      BitBlt(draw.hdc,0,0,bounds.right,bounds.bottom,dc,0,cut,SRCCOPY);
       SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);
       return CDRF_SKIPDEFAULT;
     }
@@ -2524,11 +2523,13 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       HDC target=d->hDC;
       RECT bounds=d->rcItem;
       int widthPx=bounds.right-bounds.left,heightPx=bounds.bottom-bounds.top;
+      auto shifted=settingsCut.find(int(d->CtlID));
+      int cut=shifted==settingsCut.end()?0:shifted->second;
       HDC buffer=CreateCompatibleDC(target);
-      HBITMAP bitmap=CreateCompatibleBitmap(target,widthPx,heightPx);
+      HBITMAP bitmap=CreateCompatibleBitmap(target,widthPx,heightPx+cut);
       if(!buffer || !bitmap){if(buffer)DeleteDC(buffer);if(bitmap)DeleteObject(bitmap);return FALSE;}
       auto old=SelectObject(buffer,bitmap);
-      RECT r{0,0,dip(widthPx),dip(heightPx)};
+      RECT r{0,0,dip(widthPx),dip(heightPx+cut)};
       {
         int id=d->CtlID;
         const wchar_t *glyph=id==101?L"":id==106?L"":id==108?L"":id==107?L"":id==109?L"":nullptr;
@@ -2558,7 +2559,7 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
           SelectObject(sheet,previous);DeleteObject(pixel);DeleteDC(sheet);
         }
       }
-      BitBlt(target,bounds.left,bounds.top,widthPx,heightPx,buffer,0,0,SRCCOPY);
+      BitBlt(target,bounds.left,bounds.top,widthPx,heightPx,buffer,0,cut,SRCCOPY);
       SelectObject(buffer,old);DeleteObject(bitmap);DeleteDC(buffer);
       return TRUE;
     }
