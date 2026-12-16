@@ -19,6 +19,11 @@ std::wstring statsText = L"Measuring...";
 double lastCPU = 0;
 ULONGLONG lastSample = 0;
 float previewOpacity = 1;
+// Switching videos cross-fades the scaled previews: the old one stays underneath while the new one fades in.
+float switchFade = 1;
+std::chrono::steady_clock::time_point switchStart;
+struct ScaledPreview{HBITMAP bitmap=nullptr;const void *of=nullptr;int wide=0,tall=0;} previewScaled,previewFrom;
+void dropScaled(ScaledPreview &p){if(p.bitmap)DeleteObject(p.bitmap);p=ScaledPreview{};}
 // True while the Library panel is moving: images are scaled quickly and tiles stretched instead of redrawn.
 #pragma comment(lib,"winmm.lib")
 #pragma comment(lib,"msimg32.lib")
@@ -174,14 +179,29 @@ HFONT cachedFont(int size,int weight,const wchar_t *family){
   if(!font)font=CreateFont(-px(size),0,0,0,weight,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,weightedFace(family,weight).c_str());
   return font;
 }
+// Height above the baseline of a capital and of a lowercase x in the selected font.
+std::pair<int,int> letterHeights(HDC dc){
+  MAT2 identity{{0,1},{0,0},{0,0},{0,1}};
+  GLYPHMETRICS cap{},low{};
+  GetGlyphOutline(dc,L'H',GGO_METRICS,&cap,0,nullptr,&identity);GetGlyphOutline(dc,L'x',GGO_METRICS,&low,0,nullptr,&identity);
+  return {cap.gmptGlyphOrigin.y,low.gmptGlyphOrigin.y};
+}
+float letterMiddle(HDC dc){auto [cap,low]=letterHeights(dc);return (cap+low)/4.f;}
+// Centers capitals in the box. Plain vertical centering centers the font's line box, whose tall ascent leaves more room above.
+int opticalBaseline(HDC dc,int top,int bottom){return (int)lroundf((top+bottom)/2.f+letterHeights(dc).first/2.f);}
 int paintText(HDC dc, const std::wstring &text, RECT rect, int size,
                COLORREF color, int weight=FW_NORMAL, UINT flags=DT_LEFT|DT_TOP|DT_SINGLELINE,
-               const wchar_t *family=nullptr) {
+               const wchar_t *family=nullptr, bool optical=false) {
   // Measure and rasterize in device pixels so fractional DPI doesn't round glyph advances in layout units.
   DeviceDC deviceDc(dc);
   rect={px(rect.left),px(rect.top),px(rect.right),px(rect.bottom)};
   if(!family)family=size>=24?displayFace():textFace();
   auto old = SelectObject(dc, cachedFont(size,weight,family));
+  if(optical && (flags&DT_VCENTER) && !(flags&DT_CALCRECT)){
+    TEXTMETRIC metrics{};GetTextMetrics(dc,&metrics);
+    rect.top=opticalBaseline(dc,rect.top,rect.bottom)-metrics.tmAscent;rect.bottom=rect.top+metrics.tmHeight;
+    flags=(flags&~DT_VCENTER)|DT_TOP;
+  }
   SetTextColor(dc, color);
   SetBkMode(dc, TRANSPARENT);
   SIZE extent{};GetTextExtentPoint32(dc,text.c_str(),(int)text.size(),&extent);
@@ -215,14 +235,16 @@ void paintIcon(HDC dc,const wchar_t *glyph,RECT box,int size,COLORREF color){
   paintText(dc,glyph,box,size,color,FW_NORMAL,DT_CENTER|DT_VCENTER|DT_SINGLELINE,iconFace());
 }
 // Centers the icon's ink on the middle of the lettering paintText draws in textBox (vertically centered unless textTop).
-void paintIcon(HDC dc,const wchar_t *glyph,RECT box,int size,COLORREF color,RECT textBox,int textSize,int textWeight=FW_NORMAL,bool textTop=false){
+enum TextAlign{TextCentered,TextTop,TextOptical};
+void paintIcon(HDC dc,const wchar_t *glyph,RECT box,int size,COLORREF color,RECT textBox,int textSize,int textWeight=FW_NORMAL,TextAlign align=TextCentered){
   DeviceDC deviceDc(dc);
   MAT2 identity{{0,1},{0,0},{0,0},{0,1}};
   auto metrics=[&](wchar_t c){GLYPHMETRICS g{};GetGlyphOutline(dc,c,GGO_METRICS,&g,0,nullptr,&identity);return g;};
   auto old=SelectObject(dc,cachedFont(textSize,textWeight,textSize>=24?displayFace():textFace()));
   TEXTMETRIC text{};GetTextMetrics(dc,&text);
-  int top=px(textBox.top),baseline=top+(textTop?0:(px(textBox.bottom)-top-text.tmHeight)/2)+text.tmAscent;
-  float middle=baseline-(metrics(L'H').gmptGlyphOrigin.y+metrics(L'x').gmptGlyphOrigin.y)/4.f;
+  int top=px(textBox.top),baseline=align==TextOptical?opticalBaseline(dc,top,px(textBox.bottom)):
+                                     top+(align==TextTop?0:(px(textBox.bottom)-top-text.tmHeight)/2)+text.tmAscent;
+  float middle=align==TextOptical?(top+px(textBox.bottom))/2.f:baseline-letterMiddle(dc);
   SelectObject(dc,cachedFont(size,FW_NORMAL,iconFace()));
   TEXTMETRIC iconMetrics{};GetTextMetrics(dc,&iconMetrics);
   auto ink=metrics(glyph[0]);
@@ -519,9 +541,9 @@ void drawButton(HDC dc,const DRAWITEMSTRUCT &d,RECT r,const ButtonStyle &style){
       DeleteDC(measure);start=(r.left+r.right-textWidth-24)/2;
     }
     label.left=start+24;align=DT_LEFT;
-    paintIcon(dc,style.icon,{start,r.top,start+16,r.bottom},14,ink,label,14,style.primary?FW_SEMIBOLD:FW_NORMAL);
+    paintIcon(dc,style.icon,{start,r.top,start+16,r.bottom},14,ink,label,14,style.primary?FW_SEMIBOLD:FW_NORMAL,TextOptical);
   }
-  paintText(dc,text,label,14,ink,style.primary?FW_SEMIBOLD:FW_NORMAL,align|DT_VCENTER|DT_SINGLELINE);
+  paintText(dc,text,label,14,ink,style.primary?FW_SEMIBOLD:FW_NORMAL,align|DT_VCENTER|DT_SINGLELINE,nullptr,true);
   if((d.itemState&ODS_FOCUS) && !(d.itemState&ODS_NOFOCUSRECT) && keyboardCues(d.hwndItem))focusRing(dc,r,7);
 }
 LRESULT CALLBACK uiButtonProc(HWND w,UINT m,WPARAM a,LPARAM b,UINT_PTR,DWORD_PTR);
@@ -1048,10 +1070,14 @@ void loadPreview() {
   }
   BOOL motion = TRUE;
   SystemParametersInfo(SPI_GETCLIENTAREAANIMATION, 0, &motion, 0);
-  motion=motion && !settingsPage && previewImage!=nullptr;
-  previewOpacity = motion ? .35f : 1.f;
+  motion=motion && !settingsPage;
+  // Switching again mid-fade keeps the picture that is mostly on screen underneath, so fast clicks don't flash.
+  if(motion && previewScaled.bitmap && (switchFade>=.5f || !previewFrom.bitmap)){dropScaled(previewFrom);previewFrom=previewScaled;previewScaled=ScaledPreview{};}
+  if(!motion)dropScaled(previewFrom);
+  switchFade = motion ? 0.f : 1.f;
+  switchStart = std::chrono::steady_clock::now();
   if (motion)
-    SetTimer(libraryWindow, 2, 16, nullptr);
+    SetTimer(libraryWindow, 2, USER_TIMER_MINIMUM, nullptr);
   updateActionLabel();
   InvalidateRect(libraryWindow, nullptr, FALSE);
 }
@@ -1235,9 +1261,13 @@ void updateActionLabel(){
   wchar_t current[64]{};GetWindowText(button,current,64);
   const wchar_t *next=actionCaption();
   if(wcscmp(current,next)){
+    // A new label paints at once, at the old width; hold that paint until the buttons have moved.
+    HWND remove=GetDlgItem(libraryWindow,109);
+    for(HWND b:{button,remove})SendMessage(b,WM_SETREDRAW,FALSE,0);
     SetWindowText(button,next);
     RECT client;GetClientRect(libraryWindow,&client);
     SendMessage(libraryWindow,WM_SIZE,SIZE_RESTORED,MAKELPARAM(client.right,client.bottom));
+    for(HWND b:{button,remove}){SendMessage(b,WM_SETREDRAW,TRUE,0);RedrawWindow(b,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);}
   }
   bool enabled=!batteryOverride && !applyingPause && i>=0;
   if(!!IsWindowEnabled(button)!=enabled)EnableWindow(button,enabled);
@@ -2404,13 +2434,12 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
         }
       }
       if (a == 2) {
-        previewOpacity = std::min(1.f, previewOpacity + .1f);
-        if (previewOpacity == 1)
-          KillTimer(w, 2);
-        RECT art;GetClientRect(w,&art);art.left=px(sideWidth+28);art.top=px(92);art.bottom=px(heroBottom(dip(art.right),dip(art.bottom)));art.right-=px(28);
+        float t=std::min(1.f,std::chrono::duration<float>(std::chrono::steady_clock::now()-switchStart).count()/.2f);
+        switchFade=1-(1-t)*(1-t)*(1-t);
+        if(t>=1){switchFade=1;KillTimer(w,2);dropScaled(previewFrom);}
+        // The picture, its title and the status line under it; the usage numbers don't belong to one video.
+        RECT art;GetClientRect(w,&art);art.left=px(sideWidth+28);art.top=px(92);art.bottom=px(heroBottom(dip(art.right),dip(art.bottom))+52);art.right-=px(28);
         InvalidateRect(w,&art,FALSE);
-        // The buttons fade with the preview but are child windows, so the parent's invalidation misses them.
-        InvalidateRect(GetDlgItem(w,102),nullptr,FALSE);InvalidateRect(GetDlgItem(w,109),nullptr,FALSE);
       }
       return 0;
     case PreviewReady:
@@ -2734,8 +2763,8 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       paintText(dc,L"Litely",{66,16,236,50},22,cText,FW_SEMIBOLD,DT_LEFT|DT_VCENTER|DT_SINGLELINE,displayFace());
       if(auto strip=banner(r.right);strip.shown){
         fillRound(dc,strip.pill,cRaised,10);strokeRound(dc,strip.pill,cLine,10,1);
-        if(strip.icon.right>strip.icon.left)paintIcon(dc,strip.glyph,strip.icon,14,strip.tint,strip.text,13);
-        paintText(dc,strip.label,strip.text,13,cSoft,FW_NORMAL,DT_LEFT|DT_VCENTER|DT_SINGLELINE);
+        if(strip.icon.right>strip.icon.left)paintIcon(dc,strip.glyph,strip.icon,14,strip.tint,strip.text,13,FW_NORMAL,TextOptical);
+        paintText(dc,strip.label,strip.text,13,cSoft,FW_NORMAL,DT_LEFT|DT_VCENTER|DT_SINGLELINE,nullptr,true);
         if(updates.step==UpdateDownloading){
           fillRound(dc,strip.bar,cLine,2);
           if(updates.percent>0){RECT done=strip.bar;done.right=done.left+std::max(4,int((strip.bar.right-strip.bar.left)*updates.percent/100));fillRound(dc,done,cAccent,2);}
@@ -2814,34 +2843,71 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
             BLENDFUNCTION blend{AC_SRC_OVER,0,(BYTE)(255*previewOpacity),0};
             GdiAlphaBlend(dc,box.left,box.top,box.right-box.left,box.bottom-box.top,image,(int)(iw-sw)/2,(int)(ih-sh)/2,sw,sh,blend);
             SelectObject(image,before);DeleteDC(image);
-          }else drawCover(dc,previewImage.get(),art,previewOpacity);
+          }else{
+            // Scaled once per picture and size, so each fade step is two quick copies instead of a full rescale.
+            RECT box{px(art.left),px(art.top),px(art.right),px(art.bottom)};
+            int wide=box.right-box.left,tall=box.bottom-box.top;
+            if(previewScaled.of!=previewImage.get() || previewScaled.wide!=wide || previewScaled.tall!=tall){
+              dropScaled(previewScaled);
+              HDC scaled=CreateCompatibleDC(dc);
+              previewScaled={CreateCompatibleBitmap(dc,wide,tall),previewImage.get(),wide,tall};
+              auto before=SelectObject(scaled,previewScaled.bitmap);
+              {DpiScope unscaled(96);drawCover(scaled,previewImage.get(),{-1,-1,wide+1,tall+1});}
+              SelectObject(scaled,before);DeleteDC(scaled);
+            }
+            DeviceDC devicePixels(dc);
+            HDC image=CreateCompatibleDC(dc);
+            bool under=switchFade<1 && previewFrom.bitmap && previewFrom.wide==wide && previewFrom.tall==tall;
+            auto before=SelectObject(image,under?previewFrom.bitmap:previewScaled.bitmap);
+            if(under){
+              BLENDFUNCTION below{AC_SRC_OVER,0,(BYTE)(255*previewOpacity),0};
+              GdiAlphaBlend(dc,box.left,box.top,wide,tall,image,0,0,wide,tall,below);
+              SelectObject(image,previewScaled.bitmap);
+            }
+            BLENDFUNCTION blend{AC_SRC_OVER,0,(BYTE)(255*previewOpacity*(under?switchFade:1)),0};
+            GdiAlphaBlend(dc,box.left,box.top,wide,tall,image,0,0,wide,tall,blend);
+            SelectObject(image,before);DeleteDC(image);
+          }
           shadePreview(dc,{art.left,art.bottom-120,art.right,art.bottom});
+        }else if(switchFade<1 && previewFrom.bitmap && IntersectRect(&hit,&art,&damage)){
+          DeviceDC devicePixels(dc);
+          HDC image=CreateCompatibleDC(dc);auto before=SelectObject(image,previewFrom.bitmap);
+          BLENDFUNCTION fading{AC_SRC_OVER,0,(BYTE)(255*previewOpacity*(1-switchFade)),0};
+          GdiAlphaBlend(dc,px(art.left),px(art.top),previewFrom.wide,previewFrom.tall,image,0,0,previewFrom.wide,previewFrom.tall,fading);
+          SelectObject(image,before);DeleteDC(image);
         }
         if(i<0)paintIcon(dc,L"",{art.left,art.top,art.right,art.bottom-70},40,mixColor(cWindow,cMuted,previewOpacity));
-        roundCorners(dc,art,12,cWindow);
+        {
+          // Masks the whole-pixel box the panel and picture fill, so no column is left past the rounded edge.
+          Smooth smooth(dc);
+          Gdiplus::RectF box((float)px(art.left),(float)px(art.top),(float)(px(art.right)-px(art.left)),(float)(px(art.bottom)-px(art.top)));
+          Gdiplus::GraphicsPath path(Gdiplus::FillModeAlternate);path.AddRectangle(box);roundPath(path,box,fpx(12));
+          Gdiplus::SolidBrush brush(gdip(cWindow));smooth.g.FillPath(&brush,&path);
+        }
+        float words=previewOpacity*(.4f+.6f*switchFade);
         std::wstring details=i>=0?videoDetails[i]+(isPlaybackCopy(libraryFiles[i])?L" · Playback copy":L" · Original file"):L"Use Add video to import a video";
         std::wstring name=i>=0?displayName(libraryFiles[i]):L"Add your first wallpaper";
-        paintText(dc,details,{left+22,hero-82,right-18,hero-62},13,mixColor(cRaised,RGB(227,222,233),previewOpacity));
+        paintText(dc,details,{left+22,hero-82,right-18,hero-62},13,mixColor(cRaised,RGB(227,222,233),words));
         RECT nameBox{left+22,hero-60,right-58,hero-12};
         if(i>=0){
           HDC measure=CreateCompatibleDC(dc);
-          int nameWidth=paintText(measure,name,{0,0,0,0},34,mixColor(cWindow,cText,previewOpacity),FW_SEMIBOLD,DT_CALCRECT|DT_SINGLELINE);
+          int nameWidth=paintText(measure,name,{0,0,0,0},34,mixColor(cWindow,cText,words),FW_SEMIBOLD,DT_CALCRECT|DT_SINGLELINE);
           DeleteDC(measure);
           titleBox={left+10,hero-62,std::min(left+22+nameWidth,(int)nameBox.right)+48,hero-8};
           if(titleHot){
             fillRound(dc,titleBox,RGB(255,255,255),10,22);
             strokeRound(dc,titleBox,RGB(255,255,255),10,1.5f,120);
-            paintIcon(dc,L"",{titleBox.right-40,titleBox.top,titleBox.right-12,titleBox.bottom},18,mixColor(cWindow,cText,previewOpacity),nameBox,34,FW_SEMIBOLD,true);
+            paintIcon(dc,L"",{titleBox.right-40,titleBox.top,titleBox.right-12,titleBox.bottom},18,mixColor(cWindow,cText,words),nameBox,34,FW_SEMIBOLD,TextTop);
           }
         }else titleBox={};
-        paintText(dc,name,nameBox,34,mixColor(cWindow,cText,previewOpacity),FW_SEMIBOLD);
+        paintText(dc,name,nameBox,34,mixColor(cWindow,cText,words),FW_SEMIBOLD);
         bool active=i>=0 && !_wcsicmp(libraryFiles[i].c_str(),source.c_str());
         bool playing=active && !paused && !batteryOverride && !covered && !sourceGone;
         const wchar_t *state=i<0?L"":!active?L"Not on desktop":batteryOverride?L"Paused for Energy Saver":paused?L"Paused":
                             sourceGone?L"Video not found":covered?L"Desktop covered":playingFile!=source?L"Playing · 30 fps on battery":L"Playing";
         const wchar_t *glyph=i<0?L"":!active?L"":playing?L"":L"";
-        paintIcon(dc,glyph,{left,hero+16,left+18,hero+52},14,playing?mixColor(cWindow,cAccent,previewOpacity):cSoft,{left+26,hero+16,right,hero+52},13);
-        paintText(dc,state,{left+26,hero+16,right-(!wcscmp(actionCaption(),L"Set wallpaper")?128:!wcscmp(actionCaption(),L"Resume")?96:88)-124,hero+52},13,mixColor(cWindow,cSoft,previewOpacity),FW_NORMAL,DT_VCENTER|DT_SINGLELINE);
+        paintIcon(dc,glyph,{left,hero+16,left+18,hero+52},14,playing?mixColor(cWindow,cAccent,words):cSoft,{left+26,hero+16,right,hero+52},13);
+        paintText(dc,state,{left+26,hero+16,right-(!wcscmp(actionCaption(),L"Set wallpaper")?128:!wcscmp(actionCaption(),L"Resume")?96:88)-124,hero+52},13,mixColor(cWindow,cSoft,words),FW_NORMAL,DT_VCENTER|DT_SINGLELINE);
         int divider=hero+68;
         {UiDC mapping(dc);panel(dc,{left,divider,right,divider+1},cLine);}
         int headingEnd=left+paintText(dc,L"Litely usage",{left,divider+18,right,divider+40},15,mixColor(cWindow,cText,previewOpacity),FW_SEMIBOLD);
@@ -2879,6 +2945,7 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       ++previewRequest;
       hoveredRow=-1;
       previewImage.reset();
+      dropScaled(previewScaled);dropScaled(previewFrom);
       rowImages.clear();
       videoDetails.clear();
       DeleteObject(uiFont);
