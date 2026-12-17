@@ -32,8 +32,9 @@ float barFade = 1;
 // While the panel moves, paints reuse one image each instead of allocating a full-window image per frame.
 struct Canvas { HBITMAP bitmap = nullptr; int wide = 0, tall = 0; };
 Canvas canvases[2];
+bool settingsMoving=false;
 HBITMAP canvasFor(int slot, HDC reference, int wide, int tall, bool &owned) {
-  owned = !fastDraw;
+  owned = !fastDraw && !settingsMoving;
   if (owned)
     return CreateCompatibleBitmap(reference, wide, tall);
   auto &c = canvases[slot];
@@ -1611,12 +1612,14 @@ Banner banner(int cw){
 }
 double settingsOffset=0,settingsTarget=0;
 Clock::time_point settingsTick;
-bool settingsMoving=false;
 constexpr int settingsTop=116;
 int settingsLimit(int heightDip){return std::max(0,settingsRows.bottom-heightDip);}
 // Device pixels of each Settings control hidden above the clip line; the control is shortened from the top
 // and draws its content shifted up by this much. A window region left the parent unable to repaint that strip.
 std::map<int,int> settingsCut;
+struct KeptRow{HBITMAP bitmap=nullptr;std::wstring key;};
+std::map<int,KeptRow> settingsRowCache;
+void dropSettingsRows(){for(auto &entry:settingsRowCache)if(entry.second.bitmap)DeleteObject(entry.second.bitmap);settingsRowCache.clear();}
 void clipSettings(){
   for(int id:{103,104,105,111,112,113,114,115,119,120}){
     HWND row=GetDlgItem(libraryWindow,id);
@@ -1624,6 +1627,32 @@ void clipSettings(){
     bool show=settingsPage && box.bottom>px(settingsTop);
     if(!!(GetWindowLongPtr(row,GWL_STYLE)&WS_VISIBLE)!=show)ShowWindow(row,show?SW_SHOWNA:SW_HIDE);
   }
+}
+// Moves only the Settings rows and the Updates buttons, so a scroll step doesn't lay out the whole window.
+void placeSettings(HWND w,int cw,bool measure=true){
+  static UpdateCard card;
+  int scrolled=(int)std::lround(settingsOffset);
+  HDWP batch=BeginDeferWindowPos(12);
+  auto place=[&](int id,int x,int y,int span,int tall){
+    int cut=std::clamp(settingsTop-y,0,tall);
+    settingsCut[id]=px(y+cut)-px(y);
+    HWND child=GetDlgItem(w,id);
+    RECT now;GetWindowRect(child,&now);MapWindowPoints(nullptr,w,(POINT*)&now,2);
+    RECT want{px(x),px(y+cut),px(x)+px(span),px(y+cut)+px(tall-cut)};
+    if(EqualRect(&now,&want))return;
+    if(batch)batch=DeferWindowPos(batch,child,nullptr,want.left,want.top,want.right-want.left,want.bottom-want.top,
+                                  SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS|SWP_NOREDRAW);
+  };
+  for(auto [id,top]:settingsRows.top)place(id,sideWidth+20,top-scrolled,cw-sideWidth-48,settingsRows.tall[id]);
+  if(measure)card=updateCard(cw,0);
+  HWND action=GetDlgItem(w,119);
+  wchar_t now[32]{};GetWindowText(action,now,32);
+  if(wcscmp(now,card.label))SetWindowText(action,card.label);
+  if(!!IsWindowEnabled(action)!=card.enabled)EnableWindow(action,card.enabled);
+  place(119,card.action.left,card.action.top-scrolled,card.action.right-card.action.left,32);
+  place(120,card.link.left,card.link.top-scrolled,card.link.right-card.link.left,32);
+  if(batch)EndDeferWindowPos(batch);
+  clipSettings();
 }
 void scrollSettings(double target){
   RECT client;GetClientRect(libraryWindow,&client);
@@ -2430,23 +2459,8 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       layoutSettings(cw);
       settingsTarget=std::clamp(settingsTarget,0.,(double)settingsLimit(ch));
       settingsOffset=std::clamp(settingsOffset,0.,(double)settingsLimit(ch));
-      int scrolled=(int)std::lround(settingsOffset);
       // Hidden Settings rows are placed when Settings opens, not on every resize.
-      if(settingsPage){
-        auto place=[&](int id,int x,int y,int span,int tall){
-          int cut=std::clamp(settingsTop-y,0,tall);
-          settingsCut[id]=px(y+cut)-px(y);
-          move(GetDlgItem(w,id),x,y+cut,span,tall-cut);
-        };
-        for(auto [id,top]:settingsRows.top)place(id,sideWidth+20,top-scrolled,cw-sideWidth-48,settingsRows.tall[id]);
-        auto card=updateCard(cw,0);
-        HWND action=GetDlgItem(w,119);
-        wchar_t now[32]{};GetWindowText(action,now,32);
-        if(wcscmp(now,card.label))SetWindowText(action,card.label);
-        if(!!IsWindowEnabled(action)!=card.enabled)EnableWindow(action,card.enabled);
-        place(119,card.action.left,card.action.top-scrolled,card.action.right-card.action.left,32);
-        place(120,card.link.left,card.link.top-scrolled,card.link.right-card.link.left,32);
-      }
+      if(settingsPage)placeSettings(w,cw);
       {
         auto strip=banner(cw);
         const std::pair<int,RECT> parts[]={{116,strip.primary},{117,strip.link},{118,strip.cancel}};
@@ -2503,8 +2517,12 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
         } else
           settingsOffset += gap * step;
         RECT client;GetClientRect(w, &client);
-        SendMessage(w, WM_SIZE, SIZE_RESTORED, MAKELPARAM(client.right, client.bottom));
-        UpdateWindow(w);
+        placeSettings(w, dip(client.right), false);
+        // Only the Settings column changes; repaint it and the rows in it together, so each step is one frame.
+        RECT area{px(sideWidth+8), px(settingsTop), client.right, client.bottom};
+        RedrawWindow(w, &area, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        if(!settingsMoving)releaseCanvases();
+        DwmFlush();
         return 0;
       }
       if (a == 5) {
@@ -2806,14 +2824,27 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       RECT bounds;GetClientRect(header->hwndFrom,&bounds);
       int id=(int)header->idFrom,cut=settingsCut[id];
       RECT full{0,0,bounds.right,bounds.bottom+cut};
-      HDC dc=CreateCompatibleDC(draw.hdc);HBITMAP bitmap=CreateCompatibleBitmap(draw.hdc,full.right,full.bottom);
-      auto old=SelectObject(dc,bitmap);
       wchar_t label[128];GetWindowText(header->hwndFrom,label,128);
-      drawChoice(dc,units(full),label,choiceDescription(id),SendMessage(header->hwndFrom,BM_GETCHECK,0,0)==BST_CHECKED,
-                 id==105 || id==111 || id==114 || id==115,true,hovered(header->hwndFrom),(draw.uItemState&CDIS_FOCUS) && keyboardCues(header->hwndFrom),cWindow);
-      if(id==113)drawSwatches(dc,units(full));
+      bool checked=SendMessage(header->hwndFrom,BM_GETCHECK,0,0)==BST_CHECKED,hot=hovered(header->hwndFrom);
+      bool focus=(draw.uItemState&CDIS_FOCUS) && keyboardCues(header->hwndFrom);
+      const wchar_t *description=choiceDescription(id);
+      // A finished row is kept and copied while Settings scrolls; anything it shows changing redraws it.
+      std::wstring key=std::to_wstring(full.right)+L"|"+std::to_wstring(full.bottom)+L"|"+std::to_wstring(libraryDpi)+L"|"+
+                       std::to_wstring(checked)+std::to_wstring(hot)+std::to_wstring(focus)+L"|"+std::to_wstring(cAccent)+L"|"+
+                       std::to_wstring(accentMode)+L"|"+std::to_wstring(accentPick)+L"|"+std::to_wstring(accentCustom)+L"|"+label+L"|"+description;
+      auto &kept=settingsRowCache[id];
+      HDC dc=CreateCompatibleDC(draw.hdc);
+      if(!kept.bitmap || kept.key!=key){
+        if(kept.bitmap)DeleteObject(kept.bitmap);
+        kept={CreateCompatibleBitmap(draw.hdc,full.right,full.bottom),key};
+        auto old=SelectObject(dc,kept.bitmap);
+        drawChoice(dc,units(full),label,description,checked,id==105 || id==111 || id==114 || id==115,true,hot,focus,cWindow);
+        if(id==113)drawSwatches(dc,units(full));
+        SelectObject(dc,old);
+      }
+      auto old=SelectObject(dc,kept.bitmap);
       BitBlt(draw.hdc,0,0,bounds.right,bounds.bottom,dc,0,cut,SRCCOPY);
-      SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);
+      SelectObject(dc,old);DeleteDC(dc);
       return CDRF_SKIPDEFAULT;
     }
     case WM_DRAWITEM:{
@@ -2881,6 +2912,7 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       HDC dc = CreateCompatibleDC(screen);
       bool owned;HBITMAP buffer = canvasFor(1, screen, r.right, r.bottom, owned);
       auto old = SelectObject(dc, buffer);
+      IntersectClipRect(dc, ps.rcPaint.left, ps.rcPaint.top, ps.rcPaint.right, ps.rcPaint.bottom);
       RECT pixels=r;r=units(r);
       {UiDC mapping(dc);
       FillRect(dc, &r, uiBrush);
@@ -2889,9 +2921,11 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       panel(dc,{sideWidth-1,65,sideWidth,r.bottom},cLine);
       panel(dc,{24,r.bottom-(gridMode()?60:102),sideFull?r.right-28:sideWidth-24,r.bottom-(gridMode()?59:101)},cLine);
       }
-      DrawIconEx(dc,px(23),px(16),LoadIcon(instance,MAKEINTRESOURCE(IDI_LITELY)),px(32),px(32),0,nullptr,DI_NORMAL);
-      paintText(dc,L"Litely",{67,16,236,48},20,cText,FW_SEMIBOLD,DT_LEFT|DT_VCENTER|DT_SINGLELINE,displayFace(),true);
-      if(auto strip=banner(r.right);strip.shown){
+      // A Settings scroll step repaints only its column, so the header and the Library panel are skipped then.
+      bool header=ps.rcPaint.top<px(65),side=ps.rcPaint.left<px(sideWidth+8);
+      if(header)DrawIconEx(dc,px(23),px(16),LoadIcon(instance,MAKEINTRESOURCE(IDI_LITELY)),px(32),px(32),0,nullptr,DI_NORMAL);
+      if(header)paintText(dc,L"Litely",{67,16,236,48},20,cText,FW_SEMIBOLD,DT_LEFT|DT_VCENTER|DT_SINGLELINE,displayFace(),true);
+      if(auto strip=header?banner(r.right):Banner{};strip.shown){
         fillRound(dc,strip.pill,cRaised,8);strokeRound(dc,strip.pill,cLine,8,1);
         if(strip.icon.right>strip.icon.left)paintIcon(dc,strip.glyph,strip.icon,14,strip.tint,strip.text,14,FW_NORMAL,TextOptical);
         paintText(dc,strip.label,strip.text,14,cText,FW_NORMAL,DT_LEFT|DT_VCENTER|DT_SINGLELINE,nullptr,true);
@@ -2900,8 +2934,8 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
           if(updates.percent>0){RECT done=strip.bar;done.right=done.left+std::max(4,int((strip.bar.right-strip.bar.left)*updates.percent/100));fillRound(dc,done,cAccent,2);}
         }
       }
-      paintText(dc,L"Library",{24,80,120,112},14,cText,FW_SEMIBOLD,DT_LEFT|DT_VCENTER|DT_SINGLELINE,nullptr,true);
-      {
+      if(side)paintText(dc,L"Library",{24,80,120,112},14,cText,FW_SEMIBOLD,DT_LEFT|DT_VCENTER|DT_SINGLELINE,nullptr,true);
+      if(side){
         int middle=(65+r.bottom)/2;bool lit=splitHot || splitDrag;
         RECT grip{sideWidth-8,middle-24,sideWidth+8,middle+24};
         fillRound(dc,grip,lit?cSelected:cRaised,8);
@@ -3086,7 +3120,7 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       uiBrush = nullptr;
       libraryWindow = nullptr;
       closeTileMenu();
-      releaseCanvases();
+      releaseCanvases();dropSettingsRows();
       libraryList = libraryScroll = nullptr;
       lift.clear();
       lifting = false;
