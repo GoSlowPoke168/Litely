@@ -1,4 +1,4 @@
-﻿#define NOMINMAX
+#define NOMINMAX
 #include <windows.h>
 #include "resource.h"
 
@@ -745,11 +745,23 @@ void capture(ID3D11Texture2D *frame) {
     Sleep(25);
   }
 }
+extern HWND libraryWindow;
+// Drivers keep freed allocations, like the pause still's, for reuse; a parked player hands them back.
+void trimDevice() {
+  context->ClearState();
+  context->Flush();
+  ComPtr<IDXGIDevice3> dx;
+  if (SUCCEEDED(device.As(&dx)))
+    dx->Trim();
+}
 void parkPlayer() {
   if (maximumSavings || batteryOverride || locked || screenOff)
     closePlayer();
-  else
-    parked = ready;
+  else if ((parked = ready))
+    trimDevice();
+  // The Library would fault its pages straight back in; closing it trims anyway.
+  if (!libraryWindow)
+    trimMemory();
 }
 void finishPause() {
   parkPlayer();
