@@ -479,3 +479,88 @@ DWORD transcodeStop(Transcode &t, bool cancel) {
   t.thread = nullptr;
   return code;
 }
+
+// A conversion run by a helper Litely process, so the encoder's memory never lands in the wallpaper's own process.
+// The two share this block: progress from the helper, cancel from the Library, and the result at the end.
+struct SharedConversion {
+  volatile LONG percent, cancel, decoded;
+  HRESULT error;
+  GUID codec;
+};
+struct HelperConversion {
+  HANDLE process = nullptr, map = nullptr;
+  SharedConversion *shared = nullptr;
+};
+// The helper's side of --convert with a shared block name.
+int convertShared(Transcode &t, const wchar_t *name) {
+  HANDLE map = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name);
+  auto *shared = map ? static_cast<SharedConversion *>(MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(SharedConversion))) : nullptr;
+  if (!shared || !transcodeStart(t, THREAD_PRIORITY_NORMAL)) {
+    if (shared)
+      UnmapViewOfFile(shared);
+    if (map)
+      CloseHandle(map);
+    return 1;
+  }
+  while (WaitForSingleObject(t.thread, 100) == WAIT_TIMEOUT) {
+    shared->percent = t.percent;
+    if (shared->cancel)
+      t.cancel = true;
+  }
+  DWORD code = transcodeStop(t, false);
+  shared->error = t.error;
+  shared->codec = t.codec;
+  shared->decoded = t.decoded;
+  UnmapViewOfFile(shared);
+  CloseHandle(map);
+  return code ? int(t.error) : 0;
+}
+bool helperStart(HelperConversion &h, const Transcode &t) {
+  static LONG started = 0;
+  wchar_t name[64];
+  swprintf_s(name, L"Local\\LitelyConvert-%lu-%ld", GetCurrentProcessId(), InterlockedIncrement(&started));
+  h.map = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(SharedConversion), name);
+  h.shared = h.map ? static_cast<SharedConversion *>(MapViewOfFile(h.map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(SharedConversion))) : nullptr;
+  wchar_t exe[32768];
+  STARTUPINFOW start{sizeof start};
+  PROCESS_INFORMATION child{};
+  bool ok = h.shared && GetModuleFileNameW(nullptr, exe, 32768);
+  if (ok) {
+    h.shared->percent = -1;
+    std::wstring line = L"\"" + std::wstring(exe) + L"\" --convert \"" + t.source.wstring() + L"\" \"" + t.destination.wstring() + L"\" " +
+                        std::to_wstring(t.limit) + (t.cap ? L" 1" : L" 0") + (t.lowest ? L" 1 " : L" 0 ") + name;
+    ok = CreateProcessW(exe, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &start, &child) != 0;
+  }
+  if (!ok) {
+    if (h.shared)
+      UnmapViewOfFile(h.shared);
+    if (h.map)
+      CloseHandle(h.map);
+    h = {};
+    return false;
+  }
+  CloseHandle(child.hThread);
+  h.process = child.hProcess;
+  return true;
+}
+// Waits for the helper, asking it to stop first when cancelled, and copies its result into t. Returns 0 when the copy was made.
+DWORD helperStop(HelperConversion &h, Transcode &t, bool cancel) {
+  DWORD code = 1;
+  if (!h.process)
+    return code;
+  if (cancel)
+    h.shared->cancel = 1;
+  if (WaitForSingleObject(h.process, cancel ? 5000 : INFINITE) != WAIT_OBJECT_0) {
+    TerminateProcess(h.process, 1);
+    WaitForSingleObject(h.process, 5000);
+  }
+  GetExitCodeProcess(h.process, &code);
+  t.error = h.shared->error;
+  t.codec = h.shared->codec;
+  t.decoded = h.shared->decoded != 0;
+  UnmapViewOfFile(h.shared);
+  CloseHandle(h.map);
+  CloseHandle(h.process);
+  h = {};
+  return code;
+}

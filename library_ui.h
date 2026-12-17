@@ -781,6 +781,7 @@ INT_PTR CALLBACK removeProc(HWND w,UINT m,WPARAM a,LPARAM b){
 struct ImportJob {
   fs::path original, result;
   std::unique_ptr<Transcode> copy;
+  HelperConversion helper;
   DWORD width=0,height=0,rate=0;
   ULONGLONG duration=0,bytes=0;
   int percent=-1,tick=0;
@@ -861,7 +862,7 @@ void paintImport(HWND w,HDC dc){
                                      L"Plays your file directly. Nothing is copied.",note,12,cSmall);
 }
 void stopConversion(ImportJob &job,bool cancelled){
-  if(job.copy){transcodeStop(*job.copy,cancelled);job.copy.reset();}
+  if(job.copy){helperStop(job.helper,*job.copy,cancelled);job.copy.reset();}
   std::error_code ignored;
   if(cancelled){
     auto dir=job.result.parent_path();
@@ -1054,8 +1055,8 @@ INT_PTR CALLBACK importProc(HWND w,UINT msg,WPARAM a,LPARAM b){
   }
   if(msg==WM_TIMER && job->copy){
     job->tick++;
-    if(WaitForSingleObject(job->copy->thread,0)==WAIT_OBJECT_0){
-      DWORD code=transcodeStop(*job->copy,false);
+    if(WaitForSingleObject(job->helper.process,0)==WAIT_OBJECT_0){
+      DWORD code=helperStop(job->helper,*job->copy,false);
       auto problem=conversionError(*job->copy);
       KillTimer(w,1);stopConversion(*job,false);
       std::error_code ignored;
@@ -1066,7 +1067,7 @@ INT_PTR CALLBACK importProc(HWND w,UINT msg,WPARAM a,LPARAM b){
       }else EndDialog(w,1);
       return TRUE;
     }
-    job->percent=job->copy->percent;
+    job->percent=job->helper.shared->percent;
     DpiScope scale(GetDpiForWindow(w));
     RECT bar{px(24),px(454),px(436),px(490)};InvalidateRect(w,&bar,FALSE);
     return TRUE;
@@ -1094,7 +1095,7 @@ INT_PTR CALLBACK importProc(HWND w,UINT msg,WPARAM a,LPARAM b){
   job->copy=std::make_unique<Transcode>();
   job->copy->source=job->original;job->copy->destination=job->result;
   job->copy->limit=limit;job->copy->cap=cap;job->copy->lowest=lowest;
-  if(!transcodeStart(*job->copy,THREAD_PRIORITY_NORMAL)){
+  if(!helperStart(job->helper,*job->copy)){
     job->copy.reset();
     MessageBox(w,L"Could not start the conversion.",L"Litely",MB_ICONERROR);return TRUE;
   }

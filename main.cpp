@@ -1757,14 +1757,16 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int) {
   // Relaunched by an update that was started from the Library: open it again.
   bool reopenLibrary = argc == 2 && !wcscmp(argv[1], L"--library");
   bool opened = argc == 2 && !startup && !reopenLibrary;
-  // --convert source destination height cap(0|1) lowest(0|1): the battery copy and tests; exits 0 when the copy was made, else the error.
-  if (argc == 7 && !wcscmp(argv[1], L"--convert")) {
+  // --convert source destination height cap(0|1) lowest(0|1) [shared block]: imports, the battery copy and tests; exits 0 when the copy was made, else the error.
+  if ((argc == 7 || argc == 8) && !wcscmp(argv[1], L"--convert")) {
     Transcode copy;
     copy.source = argv[2];
     copy.destination = argv[3];
     copy.limit = _wtoi(argv[4]);
     copy.cap = _wtoi(argv[5]) != 0;
     copy.lowest = _wtoi(argv[6]) != 0;
+    if (argc == 8)
+      return convertShared(copy, argv[7]);
     return transcodeStart(copy, THREAD_PRIORITY_NORMAL) ? (transcodeStop(copy, false) ? int(copy.error) : 0) : 1;
   }
   HANDLE singleton = nullptr;
