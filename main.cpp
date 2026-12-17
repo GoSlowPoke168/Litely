@@ -600,6 +600,7 @@ void preparePoster(bool applyCached) {
     applyPoster(false, snapshot);
 }
 void capture(ID3D11Texture2D *frame);
+void trimDevice();
 bool checkFrontBuffer = false;
 Clock::time_point probeResume;
 double millisecondsSince(Clock::time_point start) {
@@ -681,6 +682,8 @@ void draw() {
   }
   if (!presented) {
     presented = true;
+    // Catching up to the saved position decodes up to 2 s of frames, whose buffers the driver would hold for seconds.
+    trimDevice();
     recoveries = 0;
     for (auto &d : displays)
       if (d.visible)
