@@ -120,7 +120,7 @@ From then on Litely starts with Windows and sits in the system tray. Prefer no i
 ## Good to know
 
 - **Lowest memory** is chosen when you add a video. The converted copy is up to about three times larger than the original and very slightly softer in fine grain. Your original file is kept.
-- **Smooth resume** (default) keeps the player ready so the video restarts instantly. **Maximum savings** frees it whenever the wallpaper is paused or covered. Switch in **Settings** or the tray menu.
+- **Pausing** frees the player and its video memory. When windows cover the desktop, **Smooth resume** (default) keeps the player ready for 5 minutes so the video restarts instantly, and **Maximum savings** frees it at once. Switch in **Settings** or the tray menu.
 - **"Without this window"** under the Library's usage readings estimates what the wallpaper uses once the Library is closed. Litely's RAM figures match Task Manager's Memory column.
 - **Only opaque windows count as covering the desktop.** Translucent windows leave the animation running.
 - **Your Windows wallpaper** is set to a still from the video on every virtual desktop, so switching desktops is instant. These stills stay out of Windows' Recent images.
@@ -129,14 +129,13 @@ From then on Litely starts with Windows and sits in the system tray. Prefer no i
 
 ## When the wallpaper is paused
 
-Lively keeps its players loaded while paused. Litely's **Maximum savings** releases its player and video memory entirely; **Smooth resume** keeps a little ready so the video restarts instantly. Litely uses the same when a window covers the desktop.
+Lively keeps its players loaded while paused. Litely releases its player and video memory entirely. When a window covers the desktop, Litely does the same at once with **Maximum savings**, or after 5 minutes with **Smooth resume**.
 
 | Paused | CPU (one core) | RAM | Video memory |
 | --- | --- | --- | --- |
 | Lively Wallpaper | 1.9% | 553 MiB | 412 MiB |
-| Litely, Smooth resume | 0.0% | 81 MiB $`\color{#3fb950}{\textsf{-85\%}}`$ | 59 MiB $`\color{#3fb950}{\textsf{-86\%}}`$ |
-| Litely, Maximum savings | 0.0% | 33 MiB $`\color{#3fb950}{\textsf{-94\%}}`$ | 0 MiB $`\color{#3fb950}{\textsf{-100\%}}`$ |
-| Litely, Lowest memory, Maximum savings | 0.0% | 25 MiB $`\color{#3fb950}{\textsf{-95\%}}`$ | 0 MiB $`\color{#3fb950}{\textsf{-100\%}}`$ |
+| Litely | 0.0% | 33 MiB $`\color{#3fb950}{\textsf{-94\%}}`$ | 0 MiB $`\color{#3fb950}{\textsf{-100\%}}`$ |
+| Litely, Lowest memory | 0.0% | 25 MiB $`\color{#3fb950}{\textsf{-95\%}}`$ | 0 MiB $`\color{#3fb950}{\textsf{-100\%}}`$ |
 
 ## How this was measured
 

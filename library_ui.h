@@ -1,4 +1,4 @@
-﻿#include <propkey.h>
+#include <propkey.h>
 #include <mfreadwrite.h>
 #include <map>
 #include <regex>
@@ -2362,8 +2362,8 @@ const wchar_t *choiceDescription(int id){
   if(id==115)return L"Once a day, Litely asks GitHub for its newest version number. No personal information is sent.";
   if(id==111)return batteryCopyFailed?L"Couldn't make the 30 fps copy of this video.":
                                       L"On battery, plays a 30 fps copy of wallpapers above 30 fps. The copy is made once, in the background.";
-  return id==103?L"Resumes instantly when the desktop is uncovered. Keeps video memory reserved.":
-         id==104?L"Releases video memory while paused or covered. Resuming takes a moment longer.":
+  return id==103?L"Keeps video memory for 5 minutes after windows cover the desktop, so it resumes instantly.":
+         id==104?L"Releases video memory as soon as windows cover the desktop. Resuming takes a moment longer.":
                  L"Whenever Windows Energy Saver is on, plugged in or on battery, shows a still and releases video memory.";
 }
 LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {

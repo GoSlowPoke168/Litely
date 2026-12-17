@@ -51,7 +51,7 @@ constexpr UINT Tray = WM_APP + 1, Media = WM_APP + 2, Visibility = WM_APP + 3,
                PosterApplied = WM_APP + 4, TestPower = WM_APP + 5,
                SourceChecked = WM_APP + 6;
 constexpr UINT_PTR Draw = 1, Inspect = 2, Unload = 3, Settled = 5, UsageTick = 6, Recover = 7,
-                   UpdateTick = 8, TrayRetry = 9, InstallWatch = 10, InstallStart = 11;
+                   UpdateTick = 8, TrayRetry = 9, InstallWatch = 10, InstallStart = 11, Release = 12;
 constexpr UINT UsageItem = 98;
 HWND controller;
 HINSTANCE instance;
@@ -202,6 +202,7 @@ void closePlayer() {
     CancelWaitableTimer(ticks);
   KillTimer(controller, Draw);
   KillTimer(controller, Unload);
+  KillTimer(controller, Release);
   ++generation;
   if (engine) {
     // position tracks the frame submitted to the compositor.
@@ -754,11 +755,20 @@ void trimDevice() {
   if (SUCCEEDED(device.As(&dx)))
     dx->Trim();
 }
+// Smooth resume keeps a covered wallpaper's player this long. Test hook: LITELY_TEST_RELEASE_SECONDS.
+UINT releaseDelay() {
+  wchar_t text[16]{};
+  return GetEnvironmentVariableW(L"LITELY_TEST_RELEASE_SECONDS", text, 16) ? UINT(_wtoi(text)) * 1000 : 5 * 60 * 1000;
+}
 void parkPlayer() {
-  if (maximumSavings || batteryOverride || locked || screenOff)
+  // A manual pause is usually long, so only covers keep the player; the probe measures that parked resume.
+  if (maximumSavings || batteryOverride || locked || screenOff || (paused && !probe))
     closePlayer();
-  else if ((parked = ready))
+  else if ((parked = ready)) {
     trimDevice();
+    if (covered)
+      SetTimer(controller, Release, releaseDelay(), nullptr);
+  }
   // The Library would fault its pages straight back in; closing it trims anyway.
   if (!libraryWindow)
     trimMemory();
@@ -951,6 +961,7 @@ void visibility() {
     return;
   }
   KillTimer(controller, Unload);
+  KillTimer(controller, Release);
   bool resume = covered || parked;
   covered = false;
   if (!playerOpen())
@@ -1614,6 +1625,14 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         KillTimer(w, Inspect);
         inspectQueued = false;
         visibility();
+      }
+      if (a == Release) {
+        KillTimer(w, Release);
+        if (parked && covered && !applyingPause) {
+          closePlayer();
+          if (!libraryWindow)
+            trimMemory();
+        }
       }
       if (a == Unload) {
         KillTimer(w, Unload);
