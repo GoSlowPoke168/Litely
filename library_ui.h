@@ -20,7 +20,7 @@ double lastCPU = 0;
 ULONGLONG lastSample = 0;
 float previewOpacity = 1;
 // Switching videos cross-fades the scaled previews: the old one stays underneath while the new one fades in.
-float switchFade = 1;
+float switchFade = 1, switchProgress = 1;
 std::chrono::steady_clock::time_point switchStart;
 struct ScaledPreview{HBITMAP bitmap=nullptr;const void *of=nullptr;int wide=0,tall=0;} previewScaled,previewFrom;
 void dropScaled(ScaledPreview &p){if(p.bitmap)DeleteObject(p.bitmap);p=ScaledPreview{};}
@@ -1190,6 +1190,7 @@ void loadPreview() {
   if(!motion)dropScaled(previewFrom);
   switchFade = motion ? 0.f : 1.f;
   switchStart = std::chrono::steady_clock::now();
+  switchProgress = 0;
   if (motion)
     SetTimer(libraryWindow, 2, USER_TIMER_MINIMUM, nullptr);
   updateActionLabel();
@@ -1364,8 +1365,11 @@ void sampleStats() {
   lastCPU = cpu;
   lastSample = now;
 }
+// The tile being clicked onto the desktop, for the moment between its selection and its activation.
+fs::path clickedSource;
 const wchar_t *actionCaption(){
   int i=selectedIndex();
+  if(i>=0 && !clickedSource.empty() && !_wcsicmp(libraryFiles[i].c_str(),clickedSource.c_str()))return L"Pause";
   bool active=i>=0 && !_wcsicmp(libraryFiles[i].c_str(),source.c_str());
   return active?(paused||batteryOverride?L"Resume":L"Pause"):L"Set wallpaper";
 }
@@ -1377,11 +1381,15 @@ void updateActionLabel(){
   if(wcscmp(current,next)){
     // A new label paints at once, at the old width; hold that paint until the buttons have moved.
     HWND remove=GetDlgItem(libraryWindow,109);
+    RECT vacated{},box;
+    for(HWND b:{button,remove}){GetWindowRect(b,&box);MapWindowPoints(nullptr,libraryWindow,(POINT*)&box,2);UnionRect(&vacated,&vacated,&box);}
     for(HWND b:{button,remove})SendMessage(b,WM_SETREDRAW,FALSE,0);
     SetWindowText(button,next);
     RECT client;GetClientRect(libraryWindow,&client);
     SendMessage(libraryWindow,WM_SIZE,SIZE_RESTORED,MAKELPARAM(client.right,client.bottom));
     for(HWND b:{button,remove}){SendMessage(b,WM_SETREDRAW,TRUE,0);RedrawWindow(b,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);}
+    // Hidden while redraw was off, the buttons moved without uncovering their old place: repaint it now, not at the next idle paint.
+    RedrawWindow(libraryWindow,&vacated,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);
   }
   bool enabled=!batteryOverride && !applyingPause && i>=0;
   if(!!IsWindowEnabled(button)!=enabled)EnableWindow(button,enabled);
@@ -2189,8 +2197,11 @@ LRESULT CALLBACK scrollProc(HWND w,UINT m,WPARAM a,LPARAM b){
       RECT more=moreRect(hit);
       if(PtInRect(&more,p)){openTileMenu(hit);return 0;}
     }
+    // A grid tile goes on the desktop as part of this click, so its button reads as the wallpaper's from the start.
+    bool grid=gridMode();
+    if(grid)clickedSource=libraryFiles[hit];
     selectRow(hit,true);
-    if(gridMode())SendMessage(GetParent(w),WM_COMMAND,MAKEWPARAM(100,9),(LPARAM)w);
+    if(grid){SendMessage(GetParent(w),WM_COMMAND,MAKEWPARAM(100,9),(LPARAM)w);clickedSource.clear();}
     return 0;
   }
   case WM_LBUTTONDBLCLK:{
@@ -2702,7 +2713,11 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
         }
       }
       if (a == 2) {
-        float t=std::min(1.f,std::chrono::duration<float>(std::chrono::steady_clock::now()-switchStart).count()/.2f);
+        // Advanced at most a frame per tick, so a busy moment (a new video opening) delays the fade instead of skipping it.
+        auto now=std::chrono::steady_clock::now();
+        switchProgress=std::min(1.f,switchProgress+std::min(std::chrono::duration<float>(now-switchStart).count(),1/30.f)/.2f);
+        switchStart=now;
+        float t=switchProgress;
         switchFade=1-(1-t)*(1-t)*(1-t);
         if(t>=1){switchFade=1;KillTimer(w,2);dropScaled(previewFrom);}
         // The picture, its title and the status line under it; the usage numbers don't belong to one video.
