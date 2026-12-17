@@ -32,14 +32,16 @@ jobs:
             if ("$($g[2]).$($g[3]).$($g[4])" -ne $tag -or $g[5].Value -ne '0') { throw "litely.rc $($g[1]) is $($g[2]),$($g[3]),$($g[4]),$($g[5]) but the tag is v$tag" }
           }
 
-      # The sample videos aren't in the repository; they come from the latest release's Litely-samples.zip.
+      # The sample videos aren't in the repository; they come from the Litely-samples.zip on the "samples" release,
+      # and the build stops unless they match installer\samples.sha256.
       - name: Get the sample videos
         shell: pwsh
         run: |
-          gh release download --repo "${{ github.repository }}" --pattern Litely-samples.zip --dir build
+          gh release download samples --repo "${{ github.repository }}" --pattern Litely-samples.zip --dir build
           Expand-Archive build\Litely-samples.zip -DestinationPath build\samples -Force
           Remove-Item build\Litely-samples.zip
           Get-ChildItem build\samples | Format-Table Name, Length
+          installer\Check-Samples.ps1 build\samples
 
       - name: Install Inno Setup
         shell: pwsh
