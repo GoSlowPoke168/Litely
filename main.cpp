@@ -803,7 +803,7 @@ void setFade(bool out) {
     ComPtr<IDCompositionAnimation> curve;
     check(compositor->CreateEffectGroup(&group));
     check(compositor->CreateAnimation(&curve));
-    // Eases out over 1 s; shorter fades show the still's softer detail as a jump.
+    // Eases out over 1 s, softening the switch to Explorer's slightly softer JPEG copy.
     check(curve->AddCubic(0, 1.f, -2.f, 1.f, 0));
     check(curve->End(1.0, 0.f));
     check(group->SetOpacity(curve.Get()));
@@ -1692,8 +1692,8 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         ULONGLONG now = GetTickCount64();
         if (!explorerReadyAt && (explorerHasStill() || now - fadeWaitStart > 1500))
           explorerReadyAt = now;
-        // Explorer paints shortly after writing its copy.
-        if (explorerReadyAt && now - explorerReadyAt >= 150) {
+        // Explorer paints its copy up to about 2 s after writing it; fading sooner reveals the previous still.
+        if (explorerReadyAt && now - explorerReadyAt >= 2000) {
           KillTimer(w, FadeWait);
           setFade(true);
           SetTimer(w, FadeDone, 1050, nullptr);
