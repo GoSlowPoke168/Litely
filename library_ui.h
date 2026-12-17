@@ -786,12 +786,10 @@ struct ImportJob {
   int percent=-1,tick=0;
 };
 ImportJob *activeImport=nullptr;
-// GPU and RAM per decoded megapixel, fitted to 20 s Test-Playback.ps1 runs from 720p to 2160p.
-double videoMemory(double megapixels){return 8+19.8*megapixels;}
-double processMemory(double megapixels){return 62+9.5*megapixels;}
-// The same for a lowest-memory copy on the direct decoder.
-double directVideoMemory(double megapixels){return 8.6+6.8*megapixels;}
-double directProcessMemory(double megapixels){return 56+7.7*megapixels;}
+// Fitted to Litely playing 720p to 1440p as the wallpaper (Task Manager's figures); Litely's own copies,
+// lowest-memory or not, need far less video memory than most original files.
+double videoMemory(double megapixels,bool copy){return copy?10.7+6.6*megapixels:8.4+21.1*megapixels;}
+double processMemory(double megapixels,double fps,bool copy){return copy?21.4+.7*megapixels+2.8*megapixels*fps/30:25+2.4*megapixels+2.5*megapixels*fps/30;}
 double importScale(const ImportJob &job,int limit){
   if(!limit || !job.width || !job.height)return 1;
   return std::min({1.,limit/(double)job.height,limit*16/9./job.width});
@@ -822,8 +820,9 @@ void paintImport(HWND w,HDC dc){
     double scale=importScale(job,chosenLimit(w)),before=job.width*(double)job.height/1e6,after=before*scale*scale;
     double fps=job.rate/1000.,next=IsDlgButtonChecked(w,306)?std::min(30.,fps):fps;
     struct Row{const wchar_t *label;double from,to;const wchar_t *unit;};
-    Row rows[]={{L"Video memory",videoMemory(before),lowest?directVideoMemory(after):videoMemory(after),L" MiB"},
-                {L"RAM",processMemory(before),lowest?directProcessMemory(after):processMemory(after),L" MiB"},
+    bool copy=convertChoice(w) || needsCopy(job.original);
+    Row rows[]={{L"Video memory",videoMemory(before,false),videoMemory(after,copy),L" MiB"},
+                {L"RAM",processMemory(before,fps,false),processMemory(after,next,copy),L" MiB"},
                 {L"Frames per second",fps,next,L""}};
     for(int k=0;k<3;k++){
       auto &row=rows[k];int y=336+k*38;
