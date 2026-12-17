@@ -29,6 +29,7 @@
 #include <mutex>
 #include <mfmediaengine.h>
 #include <psapi.h>
+#include <set>
 #include <shellapi.h>
 #include <shlwapi.h>
 #include <shobjidl.h>
@@ -1821,6 +1822,7 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int) {
         position = 0;
       // Checked off the UI thread once the tray is up: an offline network share takes about 20 seconds to answer.
       sourcePending = !source.empty();
+      std::thread(sweepLeftovers, std::vector<fs::path>{source}).detach();
     }
     LocalFree(argv);
     WNDCLASS wc{};

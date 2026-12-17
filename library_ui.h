@@ -330,6 +330,27 @@ std::wstring readVideoDetails(const fs::path &path,DWORD *widthOut=nullptr,DWORD
   }
   return details.empty()?L"Video":details;
 }
+// Reading a video's properties opens the file, so the result is kept with the file's write time.
+fs::path detailsFile(){
+  auto file=folder/L"library-details.ini";
+  std::error_code ignored;
+  if(!fs::exists(file,ignored)){std::ofstream ini(file,std::ios::binary);ini.write("\xff\xfe",2);}
+  return file;
+}
+std::wstring cachedDetails(const fs::path &video){
+  std::error_code missing;
+  auto stamp=std::to_wstring(fs::last_write_time(video,missing).time_since_epoch().count());
+  if(missing)return readVideoDetails(video);
+  auto key=posterPath(video).stem().wstring(),file=detailsFile().wstring();
+  wchar_t saved[256]{};
+  GetPrivateProfileString(L"details",key.c_str(),L"",saved,256,file.c_str());
+  std::wstring value=saved;
+  auto bar=value.find(L'|');
+  if(bar!=std::wstring::npos && !value.compare(0,bar,stamp))return value.substr(bar+1);
+  auto details=readVideoDetails(video);
+  WritePrivateProfileString(L"details",key.c_str(),(stamp+L"|"+details).c_str(),file.c_str());
+  return details;
+}
 bool isPlaybackCopy(const fs::path &video){
   auto copies=(folder/L"optimized").wstring()+L"\\";
   return !_wcsnicmp(video.c_str(),copies.c_str(),copies.size());
@@ -654,6 +675,77 @@ void deleteMadeFiles(const fs::path &video){
     fs::remove(video.parent_path().parent_path(),ignored);
   }
   WritePrivateProfileString(L"names",key.c_str(),nullptr,(folder/L"library-names.ini").c_str());
+  WritePrivateProfileString(L"details",key.c_str(),nullptr,detailsFile().c_str());
+}
+// The Library as saved in library.txt: UTF-16 with a byte-order mark, one path per line.
+std::vector<fs::path> savedLibrary(){
+  std::vector<fs::path> paths;
+  std::ifstream in(folder/L"library.txt",std::ios::binary);
+  std::vector<char> bytes((std::istreambuf_iterator<char>(in)),{});
+  if(bytes.size()<2 || bytes.size()%2)return paths;
+  std::wstring text(bytes.size()/2,L'\0');
+  memcpy(text.data(),bytes.data(),bytes.size());
+  size_t start=1;
+  for(size_t i=1;i<=text.size();i++)
+    if(i==text.size() || text[i]==L'\n'){
+      if(i>start)paths.push_back(text.substr(start,i-start));
+      start=i+1;
+    }
+  return paths;
+}
+// Deletes what Litely made for videos no longer in the Library: removing a video keeps the still Windows shows, and older versions left more.
+// Only files untouched for a day go, so nothing an import or a pause is writing.
+void sweepLeftovers(std::vector<fs::path> keepVideos){
+  HRESULT com=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+  std::error_code ignored;
+  auto library=savedLibrary();
+  keepVideos.insert(keepVideos.end(),library.begin(),library.end());
+  std::set<std::wstring> keep;
+  for(auto &video:keepVideos)if(!video.empty())keep.insert(posterPath(video).stem().wstring());
+  // Stills Windows shows stay. Before 24H2 other virtual desktops may show one, so no still goes there.
+  std::vector<std::wstring> shown;
+  bool stillsKnown=false;
+  RTL_OSVERSIONINFOW version{sizeof version};
+  ComPtr<IDesktopWallpaper> wallpaper;
+  UINT monitors=0;
+  if(RtlGetVersion(&version)==0 && version.dwBuildNumber>=26100 &&
+     SUCCEEDED(CoCreateInstance(CLSID_DesktopWallpaper,nullptr,CLSCTX_ALL,IID_PPV_ARGS(&wallpaper))) &&
+     SUCCEEDED(wallpaper->GetMonitorDevicePathCount(&monitors))){
+    stillsKnown=true;
+    for(UINT i=0;i<monitors;i++){
+      PWSTR id=nullptr,path=nullptr;
+      if(SUCCEEDED(wallpaper->GetMonitorDevicePathAt(i,&id)) && SUCCEEDED(wallpaper->GetWallpaper(id,&path)) && path)shown.push_back(path);
+      else stillsKnown=false;
+      CoTaskMemFree(id);CoTaskMemFree(path);
+    }
+  }
+  auto old=[&](const fs::path &path){
+    std::error_code error;
+    auto written=fs::last_write_time(path,error);
+    return !error && fs::file_time_type::clock::now()-written>std::chrono::hours(24);
+  };
+  std::vector<fs::path> gone;
+  for(auto &entry:fs::directory_iterator(folder,ignored)){
+    auto name=entry.path().filename().wstring();
+    if(!entry.is_regular_file(ignored) || !old(entry.path()) ||
+       std::any_of(shown.begin(),shown.end(),[&](const std::wstring &s){return !_wcsicmp(s.c_str(),entry.path().c_str());}))
+      continue;
+    auto stem=name.substr(0,name.find(L'.'));
+    bool still=!_wcsicmp(name.c_str(),(stem+L".bmp").c_str());
+    if((name.size()>4 && !_wcsicmp(name.c_str()+name.size()-4,L".tmp")) ||
+       (!_wcsicmp(name.c_str(),L"paused.bmp") && stillsKnown) ||
+       (!_wcsnicmp(name.c_str(),L"wallpaper-",10) && !keep.count(stem) && (!still || stillsKnown)))
+      gone.push_back(entry.path());
+  }
+  for(auto &entry:fs::directory_iterator(folder/L"optimized",ignored)){
+    auto prefix=entry.path().wstring()+L"\\";
+    if(!entry.is_directory(ignored) || keep.count(entry.path().filename().wstring()) || !old(entry.path()) ||
+       std::any_of(keepVideos.begin(),keepVideos.end(),[&](const fs::path &v){return !_wcsnicmp(v.c_str(),prefix.c_str(),prefix.size());}))
+      continue;
+    gone.push_back(entry.path());
+  }
+  for(auto &path:gone)fs::remove_all(path,ignored);
+  if(SUCCEEDED(com))CoUninitialize();
 }
 INT_PTR CALLBACK removeProc(HWND w,UINT m,WPARAM a,LPARAM b){
   if(m==WM_INITDIALOG){
@@ -1105,7 +1197,7 @@ void fillList(const fs::path &preferred = source) {
   videoDetails.clear();
   int selected = 0;
   for (size_t i = 0; i < libraryFiles.size(); i++) {
-    videoDetails.push_back(readVideoDetails(libraryFiles[i]));
+    videoDetails.push_back(cachedDetails(libraryFiles[i]));
     auto image=readArtwork(artworkPath(libraryFiles[i]),true);
     rowImages.push_back(std::move(image));
     if (!_wcsicmp(libraryFiles[i].c_str(), preferred.c_str()))
@@ -3200,21 +3292,8 @@ void openLibrary(bool settings = false) {
   withoutWindow(cpu,ram,gpu);
   libraryFiles.clear();
   auto path = folder / L"library.txt";
-  if (fs::exists(path)) {
-    std::ifstream in(path, std::ios::binary);
-    std::vector<char> bytes((std::istreambuf_iterator<char>(in)), {});
-    if (bytes.size() >= 2 && bytes.size() % 2 == 0) {
-      std::wstring text(bytes.size() / 2, L'\0');
-      memcpy(text.data(), bytes.data(), bytes.size());
-      size_t start = 1;
-      for (size_t i = 1; i <= text.size(); i++)
-        if (i == text.size() || text[i] == L'\n') {
-          if (i > start)
-            addLibrary(text.substr(start, i - start));
-          start = i + 1;
-        }
-    }
-  }
+  for (auto &saved : savedLibrary())
+    addLibrary(saved);
   addLibrary(source);
   wchar_t exe[32768];
   GetModuleFileName(nullptr, exe, 32768);
