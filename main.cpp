@@ -1027,7 +1027,11 @@ void toggle() {
     if (hooks.empty())
       updateHooks();
     saveState();
-    visibility();
+    // Rebuilding a released player blocks for a few hundred ms; a low-priority timer lets the Library repaint first.
+    if (playerOpen())
+      visibility();
+    else
+      SetTimer(controller, Inspect, USER_TIMER_MINIMUM, nullptr);
   } else
     freeze();
 }
