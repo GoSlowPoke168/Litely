@@ -134,13 +134,14 @@ Lively keeps its players loaded while paused. Litely releases its player and vid
 | Paused | CPU (one core) | RAM | Video memory |
 | --- | --- | --- | --- |
 | Lively Wallpaper | 1.9% | 553 MiB | 412 MiB |
-| Litely | 0.0% | 33 MiB $`\color{#3fb950}{\textsf{-94\%}}`$ | 0 MiB $`\color{#3fb950}{\textsf{-100\%}}`$ |
-| Litely, Lowest memory | 0.0% | 25 MiB $`\color{#3fb950}{\textsf{-95\%}}`$ | 0 MiB $`\color{#3fb950}{\textsf{-100\%}}`$ |
+| Litely | 0.1% | 12 MiB $`\color{#3fb950}{\textsf{-98\%}}`$ | 0 MiB $`\color{#3fb950}{\textsf{-100\%}}`$ |
+| Litely, Lowest memory | 0.1% | 11 MiB $`\color{#3fb950}{\textsf{-98\%}}`$ | 0 MiB $`\color{#3fb950}{\textsf{-100\%}}`$ |
 
 ## How this was measured
 
 - November 20, 2026, on a laptop with Intel UHD Graphics driving its panel and an RTX 4060 driving an external monitor, both set to 1920 × 1080.
-- Every app was measured from outside the same way: CPU time, working-set RAM and video memory, summed over all of each app's processes. Video memory is the GPU's dedicated memory, or its shared memory on a GPU where the app has none. Playing figures average two 20-second runs; paused figures are one run.
+- Every app was measured from outside the same way: CPU time, working-set RAM and video memory, summed over all of each app's processes. Video memory is the GPU's dedicated memory, or its shared memory on a GPU where the app has none. Playing figures average two 20-second runs; Lively's paused figures are one run.
+- Litely's paused figures were remeasured on December 17, 2026 with the panel at 2560 × 1600, averaging two runs read 30 seconds after pausing.
 - Lively Wallpaper 2.2.1 with default settings and hardware decoding, in its Duplicate layout, which runs one mpv player per monitor. While playing it was set to keep playing when another window had focus; it was paused with its own pause command.
 - Every app played the same original files. Lowest memory played the copy Litely made when the video was added, 1.7 to 3.3 times larger than the original.
 - Litely played every run without a late frame; Lowest memory had one late frame in two of eight 30-second runs.
