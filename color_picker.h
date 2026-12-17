@@ -84,7 +84,7 @@ void drawField(HDC dc){
   HDC image=CreateCompatibleDC(dc);auto before=SelectObject(image,colorPanel.field);
   {DeviceDC devicePixels(dc);BitBlt(dc,px(fieldBox.left),px(fieldBox.top),w,h,image,0,0,SRCCOPY);}
   SelectObject(image,before);DeleteDC(image);
-  roundCorners(dc,fieldBox,8,cRaised);
+  roundCorners(dc,fieldBox,4,cRaised);
 }
 void drawHueBar(HDC dc){
   Smooth smooth(dc);auto box=frect(hueBox);
@@ -111,11 +111,11 @@ void paintColorPanel(HDC dc,RECT r){
   drawKnob(dc,fieldBox.left+(float)colorPanel.s*(fieldBox.right-fieldBox.left),fieldBox.top+(1-(float)colorPanel.v)*(fieldBox.bottom-fieldBox.top),7,raw);
   drawKnob(dc,hueBox.left+(float)colorPanel.h*(hueBox.right-hueBox.left),(hueBox.top+hueBox.bottom)/2.f,8,hsvColor(colorPanel.h,1,1));
   RECT before=chipBox,after=chipBox;before.right=after.left=(chipBox.left+chipBox.right)/2;
-  fillRound(dc,chipBox,accentBefore.mode?accentBefore.pick:autoAccent(),7);
-  fillRound(dc,after,shown,7);fillRect(dc,{after.left,after.top,after.left+7,after.bottom},shown);
-  strokeRound(dc,chipBox,RGB(255,255,255),7,1,30);
-  fillRound(dc,hexBox,cWindow,7);strokeRound(dc,hexBox,GetFocus()==colorPanel.hex?cAccent:cLine,7,1);
-  paintText(dc,L"Hex",{hexBox.left+12,hexBox.top,hexBox.left+44,hexBox.bottom},13,cMuted,FW_NORMAL,DT_LEFT|DT_VCENTER|DT_SINGLELINE);
+  fillRound(dc,chipBox,accentBefore.mode?accentBefore.pick:autoAccent(),4);
+  fillRound(dc,after,shown,4);fillRect(dc,{after.left,after.top,after.left+4,after.bottom},shown);
+  strokeRound(dc,chipBox,RGB(255,255,255),4,1,30);
+  fillRound(dc,hexBox,cWindow,4);strokeRound(dc,hexBox,GetFocus()==colorPanel.hex?cAccent:cLine,4,1);
+  paintText(dc,L"Hex",{hexBox.left+12,hexBox.top,hexBox.left+44,hexBox.bottom},14,cMuted,FW_NORMAL,DT_LEFT|DT_VCENTER|DT_SINGLELINE,nullptr,true);
   paintText(dc,shown!=raw?L"Lightened a little so button text stays readable.":L"Buttons and highlights change as you pick.",
             {16,268,314,300},12,cSmall,FW_NORMAL,DT_LEFT|DT_WORDBREAK);
 }
@@ -183,10 +183,10 @@ LRESULT CALLBACK colorPanelProc(HWND w,UINT m,WPARAM a,LPARAM b){
     if(d->CtlID==13){
       bool down=(d->itemState&ODS_SELECTED)!=0,hot=hovered(d->hwndItem);
       fillRect(dc,r,cRaised);
-      if(down || hot)fillRound(dc,r,down?cAccentPress:cHover,7);
-      strokeRound(dc,r,cEdge,7,1);
+      if(down || hot)fillRound(dc,r,down?cAccentPress:cHover,4);
+      strokeRound(dc,r,cEdge,4,1);
       paintIcon(dc,L"",r,14,cText);
-      if((d->itemState&ODS_FOCUS) && keyboardCues(d->hwndItem))focusRing(dc,r,7);
+      if((d->itemState&ODS_FOCUS) && keyboardCues(d->hwndItem))focusRing(dc,r,4);
     }else drawButton(dc,*d,r,{d->CtlID==11,cRaised,nullptr,false,CLR_INVALID,d->CtlID==12});
     BitBlt(d->hDC,d->rcItem.left,d->rcItem.top,wide,tall,dc,0,0,SRCCOPY);
     SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);
@@ -223,9 +223,9 @@ void openColorPanel(COLORREF start){
   if(!panel)return;
   int round=2;DwmSetWindowAttribute(panel,33,&round,sizeof round);
   COLORREF edge=cLine;DwmSetWindowAttribute(panel,34,&edge,sizeof edge);
-  colorPanel.font=CreateFont(-px(13),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,textFace());
+  colorPanel.font=CreateFont(-px(14),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,textFace());
   colorPanel.hex=CreateWindowEx(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL|ES_UPPERCASE,
-                                px(hexBox.left+44),px(hexBox.top+7),px(hexBox.right-hexBox.left-56),px(18),panel,(HMENU)10,instance,nullptr);
+                                px(hexBox.left+44),px(hexBox.top+6),px(hexBox.right-hexBox.left-56),px(20),panel,(HMENU)10,instance,nullptr);
   SendMessage(colorPanel.hex,WM_SETFONT,(WPARAM)colorPanel.font,FALSE);
   SendMessage(colorPanel.hex,EM_SETLIMITTEXT,7,0);
   SendMessage(colorPanel.hex,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,0);
@@ -286,7 +286,7 @@ void paintLoupe(HDC dc,POINT origin){
   RECT chip{dip((int)left),dip((int)top+size)+8,dip((int)left+size),dip((int)top+size)+36};
   fillRound(dc,chip,cRaised,8);strokeRound(dc,chip,cLine,8,1);
   fillRound(dc,{chip.left+8,chip.top+7,chip.left+22,chip.top+21},c,4);
-  paintText(dc,hexText(c),{chip.left+28,chip.top,chip.right-6,chip.bottom},13,cText,FW_NORMAL,DT_LEFT|DT_VCENTER|DT_SINGLELINE);
+  paintText(dc,hexText(c),{chip.left+28,chip.top,chip.right-6,chip.bottom},14,cText,FW_NORMAL,DT_LEFT|DT_VCENTER|DT_SINGLELINE,nullptr,true);
 }
 void finishEyedropper(COLORREF picked){
   if(!dropper.window)return;
