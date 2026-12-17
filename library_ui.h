@@ -3221,7 +3221,7 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
         bool active=i>=0 && !_wcsicmp(libraryFiles[i].c_str(),source.c_str());
         bool playing=active && !paused && !batteryOverride && !covered && !sourceGone;
         const wchar_t *state=i<0?L"":!active?L"Not on desktop":batteryOverride?L"Paused for Energy Saver":paused?L"Paused":
-                            sourceGone?L"Video not found":covered?L"Desktop covered":playingFile!=source?L"Playing · 30 fps on battery":L"Playing";
+                            sourceGone?L"Video not found":covered?L"Desktop covered":playingFile!=source && playingFile==playFile()?L"Playing · 30 fps on battery":L"Playing";
         const wchar_t *glyph=i<0?L"":!active?L"":playing?L"":L"";
         paintIcon(dc,glyph,{left,hero+16,left+16,hero+52},14,playing?mixColor(cWindow,cAccent,words):cSoft,{left+24,hero+16,right,hero+52},14,FW_NORMAL,TextOptical);
         paintText(dc,state,{left+24,hero+16,right-(!wcscmp(actionCaption(),L"Set wallpaper")?128:!wcscmp(actionCaption(),L"Resume")?96:88)-124,hero+52},14,mixColor(cWindow,cSoft,words),FW_NORMAL,DT_VCENTER|DT_SINGLELINE,nullptr,true);
