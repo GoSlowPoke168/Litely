@@ -1654,6 +1654,22 @@ void placeSettings(HWND w,int cw,bool measure=true){
   if(batch)EndDeferWindowPos(batch);
   clipSettings();
 }
+// Shows Settings at settingsOffset: only the Settings column changes, so it and its rows repaint together as one frame.
+void showSettingsOffset(HWND w){
+  RECT client;GetClientRect(w,&client);
+  placeSettings(w,dip(client.right),false);
+  RECT area{px(sideWidth+8),px(settingsTop),client.right,client.bottom};
+  RedrawWindow(w,&area,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW);
+}
+// The Settings scroll bar in layout units: a thin thumb that widens under the pointer and can be dragged.
+bool settingsBarHot=false,settingsDragging=false;int settingsGrab=0;
+RECT settingsThumb(int cw,int ch){
+  int limit=settingsLimit(ch);
+  if(!limit)return {};
+  int view=ch-settingsTop,tall=std::max(28,view*view/(view+limit)),top=settingsTop+(int)((view-tall)*settingsOffset/limit);
+  return {cw-14,top,cw-2,top+tall};
+}
+bool overSettingsBar(POINT p,int cw,int ch){return settingsPage && settingsLimit(ch) && p.x>=cw-14 && p.y>=settingsTop;}
 void scrollSettings(double target){
   RECT client;GetClientRect(libraryWindow,&client);
   settingsTarget=std::clamp(target,0.,(double)settingsLimit(dip(client.bottom)));
@@ -2516,11 +2532,7 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
           settingsMoving = false;
         } else
           settingsOffset += gap * step;
-        RECT client;GetClientRect(w, &client);
-        placeSettings(w, dip(client.right), false);
-        // Only the Settings column changes; repaint it and the rows in it together, so each step is one frame.
-        RECT area{px(sideWidth+8), px(settingsTop), client.right, client.bottom};
-        RedrawWindow(w, &area, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        showSettingsOffset(w);
         if(!settingsMoving)releaseCanvases();
         DwmFlush();
         return 0;
@@ -2618,6 +2630,17 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
         }
         return 0;
       }
+      RECT size;GetClientRect(w,&size);int cw=dip(size.right),ch=dip(size.bottom);
+      if(settingsDragging && message==WM_MOUSEMOVE){
+        RECT thumb=settingsThumb(cw,ch);int view=ch-settingsTop,tall=thumb.bottom-thumb.top,limit=settingsLimit(ch);
+        if(view>tall){
+          settingsTarget=settingsOffset=std::clamp((double)(at.y-settingsGrab-settingsTop)*limit/(view-tall),0.,(double)limit);
+          showSettingsOffset(w);
+        }
+        return 0;
+      }
+      bool bar=message==WM_MOUSEMOVE && overSettingsBar(at,cw,ch);
+      if(bar!=settingsBarHot){settingsBarHot=bar;RECT strip{size.right-px(14),px(settingsTop),size.right,size.bottom};InvalidateRect(w,&strip,FALSE);}
       bool edge=message==WM_MOUSEMOVE && overSplit(at);
       if(edge!=splitHot){splitHot=edge;RECT grip{px(sideWidth-12),0,px(sideWidth+12),px(4000)};InvalidateRect(w,&grip,FALSE);}
       bool hot=message==WM_MOUSEMOVE && !settingsPage && !mainOff && selectedIndex()>=0 && PtInRect(&titleBox,at);
@@ -2631,6 +2654,17 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
     }
     case WM_LBUTTONDOWN:{
       POINT press{dip(GET_X_LPARAM(b)),dip(GET_Y_LPARAM(b))};
+      RECT size;GetClientRect(w,&size);int cw=dip(size.right),ch=dip(size.bottom);
+      if(overSettingsBar(press,cw,ch)){
+        RECT thumb=settingsThumb(cw,ch);
+        if(press.y>=thumb.top && press.y<thumb.bottom){
+          // Dragging moves Settings with the pointer, with no easing.
+          KillTimer(w,8);settingsTarget=settingsOffset;
+          settingsDragging=settingsMoving=true;settingsGrab=press.y-thumb.top;SetCapture(w);
+          RECT strip{size.right-px(14),px(settingsTop),size.right,size.bottom};InvalidateRect(w,&strip,FALSE);
+        }else scrollSettings(settingsTarget+(press.y<thumb.top?-1:1)*(ch-settingsTop-48));
+        return 0;
+      }
       if(overSplit(press) && !sideAnimating){
         splitDrag=true;splitMoved=false;splitStartX=press.x;splitStartWidth=sideWidth;fastDraw=true;
         SetCapture(w);
@@ -2638,9 +2672,15 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       return 0;
     }
     case WM_CAPTURECHANGED:
+      if(settingsDragging){
+        settingsDragging=settingsMoving=false;releaseCanvases();
+        RECT size;GetClientRect(w,&size);RECT strip{size.right-px(14),px(settingsTop),size.right,size.bottom};InvalidateRect(w,&strip,FALSE);
+        return 0;
+      }
       if(splitDrag || fastDraw){splitDrag=fastDraw=false;releaseCanvases();RedrawWindow(w,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);}
       return 0;
     case WM_LBUTTONUP:{
+      if(settingsDragging){ReleaseCapture();return 0;}
       POINT click{dip(GET_X_LPARAM(b)),dip(GET_Y_LPARAM(b))};
       if(splitDrag){
         bool moved=splitMoved;
@@ -2978,9 +3018,9 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
         paintText(dc,L"Litely "+versionText(ownVersion()),{words.left,words.top+16,words.right,words.top+36},14,cText,FW_SEMIBOLD,DT_LEFT|DT_VCENTER|DT_SINGLELINE);
         paintText(dc,card.status,{words.left,words.top+38,words.right,words.bottom-16},14,card.tint,FW_NORMAL,DT_LEFT|DT_WORDBREAK);
         RestoreDC(dc,saved);
-        if(int limit=settingsLimit(r.bottom)){
-          int view=r.bottom-settingsTop,tall=std::max(28,view*view/(view+limit)),top=settingsTop+(int)((view-tall)*settingsOffset/limit);
-          fillRound(dc,{r.right-10,top+2,r.right-6,top+tall-2},cLine,2);
+        if(RECT thumb=settingsThumb(r.right,r.bottom);thumb.bottom>thumb.top){
+          bool wide=settingsBarHot || settingsDragging;
+          fillRound(dc,{r.right-(wide?11:10),thumb.top+2,r.right-(wide?5:6),thumb.bottom-2},wide?cEdge:cLine,wide?3.f:2.f);
         }
       }else if(mainOff){
       }else{
