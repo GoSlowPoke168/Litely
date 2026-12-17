@@ -51,7 +51,8 @@ constexpr UINT Tray = WM_APP + 1, Media = WM_APP + 2, Visibility = WM_APP + 3,
                PosterApplied = WM_APP + 4, TestPower = WM_APP + 5,
                SourceChecked = WM_APP + 6;
 constexpr UINT_PTR Draw = 1, Inspect = 2, Unload = 3, Settled = 5, UsageTick = 6, Recover = 7,
-                   UpdateTick = 8, TrayRetry = 9, InstallWatch = 10, InstallStart = 11, Release = 12;
+                   UpdateTick = 8, TrayRetry = 9, InstallWatch = 10, InstallStart = 11, Release = 12,
+                   FadeWait = 13, FadeDone = 14;
 constexpr UINT UsageItem = 98;
 HWND controller;
 HINSTANCE instance;
@@ -77,7 +78,7 @@ void finishBatteryCopy();
 void stopBatteryCopy(bool cancelled);
 extern bool batteryFps;
 extern HANDLE batteryCopyProcess;
-bool posterPending = false, presented = false, parked = false;
+bool posterPending = false, presented = false, parked = false, pauseFading = false;
 bool mediaStarted = false, applyingPause = false, resumeAfterPause = false;
 std::thread pauseWorker;
 bool inspectQueued = false, probe = false, layoutDirty = true;
@@ -203,6 +204,9 @@ void closePlayer() {
   KillTimer(controller, Draw);
   KillTimer(controller, Unload);
   KillTimer(controller, Release);
+  KillTimer(controller, FadeWait);
+  KillTimer(controller, FadeDone);
+  pauseFading = false;
   ++generation;
   if (engine) {
     // position tracks the frame submitted to the compositor.
@@ -776,6 +780,44 @@ void parkPlayer() {
   if (!libraryWindow)
     trimMemory();
 }
+// Windows shows its own re-encoded copy of a new still a few hundred ms after SetWallpaper; until then the previous still shows.
+FILETIME posterAskedAt{};
+ULONGLONG fadeWaitStart = 0, explorerReadyAt = 0;
+bool explorerHasStill() {
+  wchar_t path[MAX_PATH];
+  WIN32_FILE_ATTRIBUTE_DATA data;
+  if (!ExpandEnvironmentStringsW(L"%APPDATA%\\Microsoft\\Windows\\Themes\\TranscodedWallpaper", path, MAX_PATH) ||
+      !GetFileAttributesExW(path, GetFileExInfoStandard, &data))
+    return true;
+  return CompareFileTime(&data.ftLastWriteTime, &posterAskedAt) >= 0;
+}
+void setFade(bool out) {
+  for (auto &d : displays) {
+    if (!d.visual)
+      continue;
+    if (!out) {
+      d.visual->SetEffect(nullptr);
+      continue;
+    }
+    ComPtr<IDCompositionEffectGroup> group;
+    ComPtr<IDCompositionAnimation> curve;
+    check(compositor->CreateEffectGroup(&group));
+    check(compositor->CreateAnimation(&curve));
+    // Eases out over 1 s; shorter fades show the still's softer detail as a jump.
+    check(curve->AddCubic(0, 1.f, -2.f, 1.f, 0));
+    check(curve->End(1.0, 0.f));
+    check(group->SetOpacity(curve.Get()));
+    check(d.visual->SetEffect(group.Get()));
+  }
+  check(compositor->Commit());
+}
+void stopFade() {
+  KillTimer(controller, FadeWait);
+  KillTimer(controller, FadeDone);
+  if (pauseFading && compositor)
+    setFade(false);
+  pauseFading = false;
+}
 void finishPause() {
   parkPlayer();
   saveState();
@@ -820,6 +862,7 @@ void freeze(bool manual = true) {
   if (manual)
     status(L"Litely - paused");
   applyingPause = true;
+  GetSystemTimeAsFileTime(&posterAskedAt);
   pauseWorker = std::thread([path = snapshot, window = controller] {
     HRESULT result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (SUCCEEDED(result)) {
@@ -1018,6 +1061,10 @@ void toggle() {
     return;
   }
   if (paused) {
+    // Resumed mid-fade: the player is still open, so it resumes like a parked one.
+    if (pauseFading)
+      parked = ready;
+    stopFade();
     sourceGone = false;
     if (sourceMissing()) {
       tellMissing(controller, source);
@@ -1340,7 +1387,15 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
     case PosterApplied:
       pauseWorker.join();
       applyingPause = false;
-      if (paused)
+      if (paused && presented && playerOpen() && !probe) {
+        // The video fades out once Windows shows the same still underneath.
+        saveState();
+        status(L"Litely - paused");
+        pauseFading = true;
+        fadeWaitStart = GetTickCount64();
+        explorerReadyAt = 0;
+        SetTimer(w, FadeWait, 30, nullptr);
+      } else if (paused)
         finishPause();
       else {
         parkPlayer();
@@ -1632,6 +1687,22 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         KillTimer(w, Inspect);
         inspectQueued = false;
         visibility();
+      }
+      if (a == FadeWait) {
+        ULONGLONG now = GetTickCount64();
+        if (!explorerReadyAt && (explorerHasStill() || now - fadeWaitStart > 1500))
+          explorerReadyAt = now;
+        // Explorer paints shortly after writing its copy.
+        if (explorerReadyAt && now - explorerReadyAt >= 150) {
+          KillTimer(w, FadeWait);
+          setFade(true);
+          SetTimer(w, FadeDone, 1050, nullptr);
+        }
+      }
+      if (a == FadeDone) {
+        KillTimer(w, FadeDone);
+        pauseFading = false;
+        finishPause();
       }
       if (a == Release) {
         KillTimer(w, Release);
