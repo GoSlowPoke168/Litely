@@ -356,6 +356,26 @@ bool isPlaybackCopy(const fs::path &video){
   return !_wcsnicmp(video.c_str(),copies.c_str(),copies.size());
 }
 void menu(const POINT *anchor=nullptr);
+// Without a byte-order mark, Windows saves names in the ANSI code page, which can't hold every name.
+// An older file in that form is rewritten once as UTF-16, decoded with the code page it was written in.
+fs::path namesFile(){
+  auto file=folder/L"library-names.ini";
+  static bool unicode=false;
+  if(unicode)return file;
+  std::ifstream in(file,std::ios::binary);
+  std::string bytes((std::istreambuf_iterator<char>(in)),{});
+  in.close();
+  if(bytes.size()>=2 && BYTE(bytes[0])==0xFF && BYTE(bytes[1])==0xFE)return unicode=true,file;
+  std::wstring text(MultiByteToWideChar(CP_ACP,0,bytes.data(),int(bytes.size()),nullptr,0),L'\0');
+  MultiByteToWideChar(CP_ACP,0,bytes.data(),int(bytes.size()),text.data(),int(text.size()));
+  auto temp=file;temp+=L".tmp";
+  std::ofstream out(temp,std::ios::binary);
+  out.write("\xff\xfe",2);
+  out.write(reinterpret_cast<const char*>(text.data()),text.size()*sizeof(wchar_t));
+  out.close();
+  unicode=out && MoveFileEx(temp.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING);
+  return file;
+}
 // Names are read from disk once, not on every frame; saving a name clears this.
 std::map<std::wstring,std::wstring> nameCache;
 std::wstring displayName(const fs::path &p){
@@ -363,7 +383,7 @@ std::wstring displayName(const fs::path &p){
   if(known!=nameCache.end())return known->second;
   wchar_t custom[256]{};
   auto key=posterPath(p).stem().wstring();
-  GetPrivateProfileString(L"names",key.c_str(),L"",custom,256,(folder/L"library-names.ini").c_str());
+  GetPrivateProfileString(L"names",key.c_str(),L"",custom,256,namesFile().c_str());
   return nameCache[p.wstring()]=*custom?std::wstring(custom):cleanName(p.stem().wstring());
 }
 fs::path thumbnailPath(const fs::path &video){
@@ -674,7 +694,7 @@ void deleteMadeFiles(const fs::path &video){
     fs::remove(video.parent_path(),ignored);
     fs::remove(video.parent_path().parent_path(),ignored);
   }
-  WritePrivateProfileString(L"names",key.c_str(),nullptr,(folder/L"library-names.ini").c_str());
+  WritePrivateProfileString(L"names",key.c_str(),nullptr,namesFile().c_str());
   WritePrivateProfileString(L"details",key.c_str(),nullptr,detailsFile().c_str());
 }
 // The Library as saved in library.txt: UTF-16 with a byte-order mark, one path per line.
@@ -1107,7 +1127,7 @@ fs::path importVideo(HWND owner,const wchar_t *initialDir){
   if(chosen!=1)return {};
   if(job.result!=job.original){
     auto key=posterPath(job.result).stem().wstring();
-    WritePrivateProfileString(L"names",key.c_str(),displayName(job.original).c_str(),(folder/L"library-names.ini").c_str());
+    WritePrivateProfileString(L"names",key.c_str(),displayName(job.original).c_str(),namesFile().c_str());
     nameCache.clear();
   }
   return job.result;
@@ -1141,7 +1161,7 @@ INT_PTR CALLBACK renameProc(HWND dialog,UINT message,WPARAM a,LPARAM b){
       if(i<0)return TRUE;
       auto key=posterPath(libraryFiles[i]).stem().wstring();
       nameCache.clear();
-      if(!WritePrivateProfileString(L"names",key.c_str(),value.c_str(),(folder/L"library-names.ini").c_str())){
+      if(!WritePrivateProfileString(L"names",key.c_str(),value.c_str(),namesFile().c_str())){
         MessageBox(dialog,L"Could not save the name.",L"Litely",MB_ICONERROR);return TRUE;
       }
       EndDialog(dialog,1);return TRUE;
