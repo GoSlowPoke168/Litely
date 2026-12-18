@@ -578,6 +578,7 @@ bool hovered(HWND control){POINT p;GetCursorPos(&p);return WindowFromPoint(p)==c
 struct ButtonStyle{bool primary;COLORREF background;const wchar_t *icon=nullptr;bool left=false;COLORREF tint=CLR_INVALID;bool outline=false;};
 void drawButton(HDC dc,const DRAWITEMSTRUCT &d,RECT r,const ButtonStyle &style){
   bool down=(d.itemState&ODS_SELECTED)!=0,disabled=(d.itemState&ODS_DISABLED)!=0,hot=!disabled && hovered(d.hwndItem);
+  int weight=style.primary || style.tint!=CLR_INVALID?FW_SEMIBOLD:FW_NORMAL;
   fillRect(dc,r,style.background);
   if(style.primary)fillRound(dc,r,disabled?cAccentOff:down?cAccentDown:hot?cAccentHot:cAccent,4);
   else if(down || hot)fillRound(dc,r,down?cAccentPress:cHover,4);
@@ -590,13 +591,13 @@ void drawButton(HDC dc,const DRAWITEMSTRUCT &d,RECT r,const ButtonStyle &style){
     int start=r.left+12;
     if(!style.left){
       HDC measure=CreateCompatibleDC(dc);
-      int textWidth=paintText(measure,text,{0,0,0,0},14,ink,FW_NORMAL,DT_CALCRECT|DT_SINGLELINE);
+      int textWidth=paintText(measure,text,{0,0,0,0},14,ink,weight,DT_CALCRECT|DT_SINGLELINE);
       DeleteDC(measure);start=(r.left+r.right-textWidth-24)/2;
     }
     label.left=start+24;align=DT_LEFT;
-    paintIcon(dc,style.icon,{start,r.top,start+16,r.bottom},14,ink,label,14,style.primary?FW_SEMIBOLD:FW_NORMAL,TextOptical);
+    paintIcon(dc,style.icon,{start,r.top,start+16,r.bottom},14,ink,label,14,weight,TextOptical);
   }
-  paintText(dc,text,label,14,ink,style.primary?FW_SEMIBOLD:FW_NORMAL,align|DT_VCENTER|DT_SINGLELINE,nullptr,true);
+  paintText(dc,text,label,14,ink,weight,align|DT_VCENTER|DT_SINGLELINE,nullptr,true);
   if((d.itemState&ODS_FOCUS) && !(d.itemState&ODS_NOFOCUSRECT) && keyboardCues(d.hwndItem))focusRing(dc,r,4);
 }
 LRESULT CALLBACK uiButtonProc(HWND w,UINT m,WPARAM a,LPARAM b,UINT_PTR,DWORD_PTR);
@@ -3068,12 +3069,12 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       RECT r{0,0,dip(widthPx),dip(heightPx+cut)};
       {
         int id=d->CtlID;
-        const wchar_t *glyph=id==101?L"":id==106?L"":id==108?L"":id==107?L"":id==109?L"":nullptr;
+        const wchar_t *glyph=id==101?(wcscmp(iconFace(),L"Segoe Fluent Icons")?L"\uE710":L"\uF8AA"):id==106?L"":id==108?L"":id==107?L"":id==109?L"":nullptr;
         bool sidebar=id==101 || id==106 || id==108 || (id==109 && sideFull);
         COLORREF background=sidebar?cSidebar:id>=116 && id<=118?cRaised:cWindow;
         if(id==106 && settingsPage){fillRect(buffer,r,background);fillRound(buffer,r,cSelected,7);background=cSelected;}
         bool link=id==101 || id==117 || id==120,cardPrimary=id==119 && (updates.step==UpdateFound || updates.step==UpdateDownloading || updates.step==UpdateInstalling);
-        ButtonStyle style{id==102 || id==116 || cardPrimary,background,glyph,id==106 || id==108,link?cAccent:CLR_INVALID,id==109 || id==118 || (id==119 && !cardPrimary)};
+        ButtonStyle style{id==102 || id==116 || cardPrimary,background,glyph,id==106 || id==108,link?cAccent:CLR_INVALID,(id==109 && !sideFull) || id==118 || (id==119 && !cardPrimary)};
         drawButton(buffer,*d,r,style);
         float fade=id==102 || id==109?(sideFull?barFade:previewOpacity):1;
         if(id==102 && playbackBusy()){
