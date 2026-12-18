@@ -595,7 +595,9 @@ void drawButton(HDC dc,const DRAWITEMSTRUCT &d,RECT r,const ButtonStyle &style){
       DeleteDC(measure);start=(r.left+r.right-textWidth-24)/2;
     }
     label.left=start+24;align=DT_LEFT;
-    paintIcon(dc,style.icon,{start,r.top,start+16,r.bottom},14,ink,label,14,weight,TextOptical);
+    // A link's thin icon is drawn larger so it holds up beside the semibold text.
+    int iconSize=style.tint!=CLR_INVALID?16:14;
+    paintIcon(dc,style.icon,{start,r.top,start+16,r.bottom},iconSize,ink,label,14,weight,TextOptical);
   }
   paintText(dc,text,label,14,ink,weight,align|DT_VCENTER|DT_SINGLELINE,nullptr,true);
   if((d.itemState&ODS_FOCUS) && !(d.itemState&ODS_NOFOCUSRECT) && keyboardCues(d.hwndItem))focusRing(dc,r,4);
@@ -3069,7 +3071,7 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       RECT r{0,0,dip(widthPx),dip(heightPx+cut)};
       {
         int id=d->CtlID;
-        const wchar_t *glyph=id==101?(wcscmp(iconFace(),L"Segoe Fluent Icons")?L"\uE710":L"\uF8AA"):id==106?L"":id==108?L"":id==107?L"":id==109?L"":nullptr;
+        const wchar_t *glyph=id==101?L"\uE710":id==106?L"":id==108?L"":id==107?L"":id==109?L"":nullptr;
         bool sidebar=id==101 || id==106 || id==108 || (id==109 && sideFull);
         COLORREF background=sidebar?cSidebar:id>=116 && id<=118?cRaised:cWindow;
         if(id==106 && settingsPage){fillRect(buffer,r,background);fillRound(buffer,r,cSelected,7);background=cSelected;}
