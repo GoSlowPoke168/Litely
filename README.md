@@ -19,10 +19,7 @@
   <sub>Than Lively Wallpaper, playing the same 1080p 60 fps video on two 1080p monitors. <a href="#litely-vs-lively-wallpaper">See the comparison</a></sub>
 </p>
 
-<!-- Demo video: edit this file on GitHub, drag an MP4 (under 10 MB) onto the next line, and delete the placeholder image. -->
-<p align="center">
-  <img src="assets/readme/placeholder-demo.png" alt="Demo video" width="820">
-</p>
+https://github.com/user-attachments/assets/bdee54d9-53c9-42d8-a51f-e36938bdb25d
 
 Pick a video or GIF and Litely plays it behind your desktop icons, on every monitor. Your GPU does the decoding, playback stops whenever a window or game covers the desktop, and the whole app is one 0.8 MB program.
 
@@ -32,9 +29,6 @@ Pick a video or GIF and Litely plays it behind your desktop icons, on every moni
 > If you are on the older v1.0.1, please be on the lookout for this new update which will be dropping soon.
 >
 > If you love this project, please consider giving this repo a star ⭐ to help it reach more people. 
-> 
-> PS. The demo video will be done eventually (maybe)... I've been too lazy :/
-
 
 ## Litely vs Lively Wallpaper
 
