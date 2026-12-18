@@ -665,7 +665,7 @@ void paintRemove(HWND,HDC dc){
     if(!keep || paintText(dc,title,{0,0,0,0},20,0,FW_SEMIBOLD,DT_CALCRECT|DT_SINGLELINE,textFace())<=352)break;
   }
   paintText(dc,title,{24,24,376,52},20,cText,FW_SEMIBOLD,DT_LEFT|DT_TOP|DT_SINGLELINE,textFace());
-  paintText(dc,removeCopy?L"Litely deletes its playback copy. Your original video is kept.":L"The video file stays where it is. You can add it again any time.",{24,64,376,108},14,cMuted,FW_NORMAL,DT_LEFT|DT_WORDBREAK);
+  paintText(dc,removeCopy?L"Litely deletes its playback copy. Your original video is kept.":L"The video file stays where it is. You can add it again.",{24,64,376,108},14,cMuted,FW_NORMAL,DT_LEFT|DT_WORDBREAK);
 }
 // Deletes what Litely made for a removed video: its stills, its battery copy and, for a playback copy, the copy itself.
 void deleteMadeFiles(const fs::path &video){
@@ -716,7 +716,9 @@ std::vector<fs::path> savedLibrary(){
   size_t start=1;
   for(size_t i=1;i<=text.size();i++)
     if(i==text.size() || text[i]==L'\n'){
-      if(i>start)paths.push_back(text.substr(start,i-start));
+      // A hand-edited file may end lines with \r\n.
+      size_t end=i>start && text[i-1]==L'\r'?i-1:i;
+      if(end>start)paths.push_back(text.substr(start,end-start));
       start=i+1;
     }
   return paths;
@@ -1363,6 +1365,7 @@ void sampleStats() {
   if(source.empty())savingsText.clear();
   else if(playing)savingsText=samples?L"Playing now. Pause it or cover the desktop to compare.":L"Measuring playback…";
   else if(!samples)savingsText=L"Play this wallpaper on a visible desktop to measure a baseline.";
+  else if(paused && (applyingPause || pauseFading || playerOpen()))savingsText=L"Pausing…";
   else if(!previousPlaying && lastSample){
     double ramSaved=playingRAM-ram,cpuSaved=playingCPU-percent;
     swprintf_s(value,L"%s: %.0f MiB %s RAM and %.1f%% %s CPU than while playing",
