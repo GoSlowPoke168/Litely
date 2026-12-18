@@ -575,13 +575,13 @@ void drawChoice(HDC dc,RECT r,const std::wstring &label,const wchar_t *descripti
 }
 bool keyboardCues(HWND control){return !(SendMessage(control,WM_QUERYUISTATE,0,0)&UISF_HIDEFOCUS);}
 bool hovered(HWND control){POINT p;GetCursorPos(&p);return WindowFromPoint(p)==control;}
-struct ButtonStyle{bool primary;COLORREF background;const wchar_t *icon=nullptr;bool left=false;COLORREF tint=CLR_INVALID;bool outline=false;};
+struct ButtonStyle{bool primary;COLORREF background;const wchar_t *icon=nullptr;bool left=false;COLORREF tint=CLR_INVALID;bool outline=false;bool selected=false;};
 void drawButton(HDC dc,const DRAWITEMSTRUCT &d,RECT r,const ButtonStyle &style){
   bool down=(d.itemState&ODS_SELECTED)!=0,disabled=(d.itemState&ODS_DISABLED)!=0,hot=!disabled && hovered(d.hwndItem);
   int weight=style.primary || style.tint!=CLR_INVALID?FW_SEMIBOLD:FW_NORMAL;
   fillRect(dc,r,style.background);
   if(style.primary)fillRound(dc,r,disabled?cAccentOff:down?cAccentDown:hot?cAccentHot:cAccent,4);
-  else if(down || hot)fillRound(dc,r,down?cAccentPress:cHover,4);
+  else if(down || hot || style.selected)fillRound(dc,r,down?cAccentPress:hot?cHover:cSelected,4);
   if(style.outline && !disabled)strokeRound(dc,r,cEdge,4,1);
   wchar_t text[128];GetWindowText(d.hwndItem,text,128);
   auto ink=disabled?cDisabled:style.primary?cInk:style.tint!=CLR_INVALID?style.tint:cText;
@@ -2688,14 +2688,14 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       bool grid=gridMode();
       int hero=heroBottom(cw,ch);
       move(libraryScroll,12,122,sideWidth-24,grid?ch-186:ch-226);
-      move(GetDlgItem(w,101),sideWidth-130,78,118,36);
-      if(grid){move(GetDlgItem(w,106),12,ch-48,110,36);move(GetDlgItem(w,108),126,ch-48,120,36);}
+      move(GetDlgItem(w,101),sideWidth-126,78,114,36);
+      if(grid){move(GetDlgItem(w,106),12,ch-48,96,36);move(GetDlgItem(w,108),114,ch-48,110,36);}
       else{move(GetDlgItem(w,106),12,ch-92,sideWidth-24,36);move(GetDlgItem(w,108),12,ch-50,sideWidth-24,36);}
       const wchar_t *caption=actionCaption();
       int actionWidth=!wcscmp(caption,L"Set wallpaper")?128:!wcscmp(caption,L"Resume")?96:88;
       move(GetDlgItem(w,102),cw-28-actionWidth,sideFull?ch-46:hero+18,actionWidth,32);
       // At full width, Remove sits left of Add video and acts on the selected tile.
-      if(sideFull)move(GetDlgItem(w,109),sideWidth-238,78,100,36);
+      if(sideFull)move(GetDlgItem(w,109),sideWidth-228,78,96,36);
       else move(GetDlgItem(w,109),cw-28-actionWidth-108,hero+18,100,32);
       move(GetDlgItem(w,107),sideWidth+18,80,104,32);
       layoutSettings(cw);
@@ -3142,10 +3142,9 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
         const wchar_t *glyph=id==101?L"\uE710":id==106?L"":id==108?L"":id==107?L"":id==109?L"":nullptr;
         bool sidebar=id==101 || id==106 || id==108 || (id==109 && sideFull);
         COLORREF background=sidebar?cSidebar:id>=116 && id<=118?cRaised:cWindow;
-        if(id==106 && settingsPage){fillRect(buffer,r,background);fillRound(buffer,r,cSelected,7);background=cSelected;}
         bool link=id==101 || id==117 || id==120,cardPrimary=id==119 && (updates.step==UpdateFound || updates.step==UpdateDownloading || updates.step==UpdateInstalling);
-        ButtonStyle style{id==102 || id==116 || cardPrimary,background,glyph,id==106 || id==108,link?cAccent:CLR_INVALID,(id==109 && !sideFull) || id==118 || (id==119 && !cardPrimary)};
-        drawButton(buffer,*d,r,style);
+        ButtonStyle style{id==102 || id==116 || cardPrimary,background,glyph,(id==106 || id==108) && !gridMode(),link?cAccent:CLR_INVALID,(id==109 && !sideFull) || id==118 || (id==119 && !cardPrimary)};
+        style.selected=id==106 && settingsPage;drawButton(buffer,*d,r,style);
         float fade=id==102 || id==109?(sideFull?barFade:previewOpacity):1;
         if(id==102 && playbackBusy()){
           // While the player switches between playing and paused, a turning arc stands in for the label.
