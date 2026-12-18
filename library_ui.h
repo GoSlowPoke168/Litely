@@ -1391,12 +1391,15 @@ void updateActionLabel(){
     // A new label paints at once, at the old width; hold that paint until the buttons have moved.
     HWND remove=GetDlgItem(libraryWindow,109);
     RECT vacated{},box;
-    for(HWND b:{button,remove}){GetWindowRect(b,&box);MapWindowPoints(nullptr,libraryWindow,(POINT*)&box,2);UnionRect(&vacated,&vacated,&box);}
-    for(HWND b:{button,remove})SendMessage(b,WM_SETREDRAW,FALSE,0);
+    // Only shown buttons: turning redraw back on also makes a window visible.
+    std::vector<HWND> held;
+    for(HWND b:{button,remove})if(GetWindowLongPtr(b,GWL_STYLE)&WS_VISIBLE)held.push_back(b);
+    for(HWND b:held){GetWindowRect(b,&box);MapWindowPoints(nullptr,libraryWindow,(POINT*)&box,2);UnionRect(&vacated,&vacated,&box);}
+    for(HWND b:held)SendMessage(b,WM_SETREDRAW,FALSE,0);
     SetWindowText(button,next);
     RECT client;GetClientRect(libraryWindow,&client);
     SendMessage(libraryWindow,WM_SIZE,SIZE_RESTORED,MAKELPARAM(client.right,client.bottom));
-    for(HWND b:{button,remove}){SendMessage(b,WM_SETREDRAW,TRUE,0);RedrawWindow(b,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);}
+    for(HWND b:held){SendMessage(b,WM_SETREDRAW,TRUE,0);RedrawWindow(b,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);}
     // Hidden while redraw was off, the buttons moved without uncovering their old place: repaint it now, not at the next idle paint.
     RedrawWindow(libraryWindow,&vacated,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);
   }
