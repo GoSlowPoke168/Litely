@@ -1826,7 +1826,7 @@ void setUiPage(bool settings) {
   settingsPage = settings;
   titleHot = false;
   ShowWindow(GetDlgItem(libraryWindow, 102), !settings && (!mainOff || sideFull) ? SW_SHOW : SW_HIDE);
-  ShowWindow(GetDlgItem(libraryWindow, 109), !settings && !mainOff ? SW_SHOW : SW_HIDE);
+  ShowWindow(GetDlgItem(libraryWindow, 109), !settings && (!mainOff || sideFull) ? SW_SHOW : SW_HIDE);
   if(settings)settingsOffset=settingsTarget=0;
   for (int id : {103, 104, 105, 107, 111, 112, 113, 114, 115, 119, 120})
     ShowWindow(GetDlgItem(libraryWindow, id), settings ? SW_SHOW : SW_HIDE);
@@ -2296,7 +2296,7 @@ void applySide(int wanted,bool full){
   sideWidth=full?cw-14:std::clamp(wanted,236,std::max(236,sideAnimating || splitDrag?cw-14:cw-500));
   mainOff=sideFull || cw-sideWidth<(sideAnimating || splitDrag?330:486);
   ShowWindow(GetDlgItem(libraryWindow,102),!settingsPage && (!mainOff || sideFull)?SW_SHOW:SW_HIDE);
-  ShowWindow(GetDlgItem(libraryWindow,109),!settingsPage && !mainOff?SW_SHOW:SW_HIDE);
+  ShowWindow(GetDlgItem(libraryWindow,109),!settingsPage && (!mainOff || sideFull)?SW_SHOW:SW_HIDE);
   SendMessage(libraryWindow,WM_SIZE,SIZE_RESTORED,MAKELPARAM(client.right,client.bottom));
   // Paint the window and every control in one pass, so moved controls never show a stale frame.
   RedrawWindow(libraryWindow,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW);
@@ -2624,7 +2624,9 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       const wchar_t *caption=actionCaption();
       int actionWidth=!wcscmp(caption,L"Set wallpaper")?128:!wcscmp(caption,L"Resume")?96:88;
       move(GetDlgItem(w,102),cw-28-actionWidth,sideFull?ch-46:hero+18,actionWidth,32);
-      move(GetDlgItem(w,109),cw-28-actionWidth-108,hero+18,100,32);
+      // At full width, Remove sits left of Add video and acts on the selected tile.
+      if(sideFull)move(GetDlgItem(w,109),sideWidth-220,80,100,32);
+      else move(GetDlgItem(w,109),cw-28-actionWidth-108,hero+18,100,32);
       move(GetDlgItem(w,107),sideWidth+18,80,104,32);
       layoutSettings(cw);
       settingsTarget=std::clamp(settingsTarget,0.,(double)settingsLimit(ch));
@@ -2891,9 +2893,15 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
         if(DialogBoxParam(instance,MAKEINTRESOURCE(310),w,removeProc,(LPARAM)name.c_str())!=IDOK)return 0;
         auto removed=libraryFiles[i];libraryFiles.erase(libraryFiles.begin()+i);
         try{saveLibrary();}catch(...){libraryFiles.insert(libraryFiles.begin()+i,removed);throw;}
-        if(!_wcsicmp(removed.c_str(),source.c_str())){closePlayer();paused=true;freezePending=posterPending=false;position=0;source.clear();saveState();updateBatteryCopy();status(L"Litely - no wallpaper selected");}
+        bool wasOn=!_wcsicmp(removed.c_str(),source.c_str());
+        if(wasOn){closePlayer();paused=true;freezePending=posterPending=false;position=0;source.clear();saveState();updateBatteryCopy();status(L"Litely - no wallpaper selected");}
         deleteMadeFiles(removed);
-        ++previewRequest;fillList();return 0;
+        // The video that takes the removed wallpaper's place in the list goes on the desktop instead.
+        if(wasOn && !libraryFiles.empty()){
+          auto next=libraryFiles[std::min<size_t>(i,libraryFiles.size()-1)];
+          if(fs::exists(next)){SetTimer(w,6,16,nullptr);activateSource(next);if(posterPending)SetTimer(w,3,1000,nullptr);}
+        }
+        ++previewRequest;fillList();updateActionLabel();return 0;
       }
       if(id==110 || (id==100 && HIWORD(a)==LBN_DBLCLK)){
         int i=selectedIndex();
@@ -3061,7 +3069,7 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       {
         int id=d->CtlID;
         const wchar_t *glyph=id==101?L"":id==106?L"":id==108?L"":id==107?L"":id==109?L"":nullptr;
-        bool sidebar=id==101 || id==106 || id==108;
+        bool sidebar=id==101 || id==106 || id==108 || (id==109 && sideFull);
         COLORREF background=sidebar?cSidebar:id>=116 && id<=118?cRaised:cWindow;
         if(id==106 && settingsPage){fillRect(buffer,r,background);fillRound(buffer,r,cSelected,7);background=cSelected;}
         bool link=id==101 || id==117 || id==120,cardPrimary=id==119 && (updates.step==UpdateFound || updates.step==UpdateDownloading || updates.step==UpdateInstalling);
