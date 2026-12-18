@@ -25,8 +25,8 @@ Pick a video or GIF and Litely plays it behind your desktop icons, on every moni
 
 > [!NOTE]
 > **Developer Note:** 
-> Litely v1.0.2 is out, with big bug fixes, optimizations, and an automatic updater so you'll always stay up to date!
-> If you're on v1.0.1, [download v1.0.2](https://github.com/GoSlowPoke168/Litely/releases/tag/v1.0.2) to update.
+> Litely now updates itself! Since v1.0.2, **Update** in Settings installs each new version in one click, along with big bug fixes and optimizations.
+> If you're still on v1.0.1, [download the latest version](https://github.com/GoSlowPoke168/Litely/releases/latest) once to get the updater.
 >
 > If you love this project, please consider giving this repo a star ⭐ to help it reach more people. 
 
