@@ -19,12 +19,16 @@
   <sub>Than Lively Wallpaper, playing the same 1080p 60 fps video on two 1080p monitors. <a href="#litely-vs-lively-wallpaper">See the comparison</a></sub>
 </p>
 
-<!-- Demo video: edit this file on GitHub, drag an MP4 (under 10 MB) onto the next line, and delete the placeholder image. -->
-<p align="center">
-  <img src="assets/readme/placeholder-demo.png" alt="Demo video" width="820">
-</p>
+https://github.com/user-attachments/assets/bdee54d9-53c9-42d8-a51f-e36938bdb25d
 
 Pick a video or GIF and Litely plays it behind your desktop icons, on every monitor. Your GPU does the decoding, playback stops whenever a window or game covers the desktop, and the whole app is one 1 MB program.
+
+> [!NOTE]
+> **Developer Note:** 
+> New Litely version incoming with major bug fixes, optimizations, and an automatic updater so you can always stay up to date with the latest version!
+> If you are on the older v1.0.1, please be on the lookout for this new update which will be dropping soon.
+>
+> If you love this project, please consider giving this repo a star ⭐ to help it reach more people. 
 
 ## Litely vs Lively Wallpaper
 
@@ -160,6 +164,11 @@ Litely is written in C++17 against Win32, Direct3D 11 and Media Foundation.
 - **Installer and portable zip:** run `installer\build.cmd`, which also needs [Inno Setup 6](https://jrsoftware.org/isinfo.php). Sample wallpapers are bundled from `build\samples` when that folder has MP4s.
 
 See [How Litely works](docs/how-it-works.md) and [Testing](docs/testing.md).
+
+## Support the Project
+If you find this project useful, please leave a star ⭐ on GitHub or consider supporting its development!
+
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/T5T725W4FX)
 
 ## License
 
