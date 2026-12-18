@@ -7,7 +7,7 @@
 <p align="center">
   <a href="../../releases/latest"><img src="https://img.shields.io/badge/Download-latest-778DFC?style=for-the-badge&logo=github&logoColor=white" alt="Download"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-6CCCFC?style=for-the-badge" alt="Windows 10 | 11">
-  <img src="https://img.shields.io/badge/Size-0.8%20MB-F9A47E?style=for-the-badge" alt="0.8 MB">
+  <img src="https://img.shields.io/badge/Size-1%20MB-F9A47E?style=for-the-badge" alt="1 MB">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-A3E4A0?style=for-the-badge" alt="License: GPL-3.0"></a>
 </p>
 
@@ -24,7 +24,7 @@
   <img src="assets/readme/placeholder-demo.png" alt="Demo video" width="820">
 </p>
 
-Pick a video or GIF and Litely plays it behind your desktop icons, on every monitor. Your GPU does the decoding, playback stops whenever a window or game covers the desktop, and the whole app is one 0.8 MB program.
+Pick a video or GIF and Litely plays it behind your desktop icons, on every monitor. Your GPU does the decoding, playback stops whenever a window or game covers the desktop, and the whole app is one 1 MB program.
 
 ## Litely vs Lively Wallpaper
 
@@ -54,7 +54,7 @@ Litely decodes the video once for all monitors and draws it straight to the desk
 |  | Litely | 5.1% $`\color{#3fb950}{\textsf{-71\%}}`$ | 36 MiB $`\color{#3fb950}{\textsf{-90\%}}`$ | 51 MiB $`\color{#3fb950}{\textsf{-86\%}}`$ |
 |  | Litely, Lowest memory | 3.5% $`\color{#3fb950}{\textsf{-80\%}}`$ | 30 MiB $`\color{#3fb950}{\textsf{-91\%}}`$ | 24 MiB $`\color{#3fb950}{\textsf{-94\%}}`$ |
 
-Install size: Lively 396 MB, Litely 0.8 MB. [How this was measured](#how-this-was-measured)
+Install size: Lively 396 MB, Litely 5.9 MB (the app itself is 1 MB; the rest is its uninstaller). [How this was measured](#how-this-was-measured)
 
 </details>
 
