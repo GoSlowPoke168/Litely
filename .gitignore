@@ -3,8 +3,5 @@ __pycache__/
 *.pyc
 .superpowers/
 # Local working files, not published
-spike/
 docs/superpowers/
 docs/ui-preview/
-optimize.py
-benchmark_wallpapers.py
