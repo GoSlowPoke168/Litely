@@ -122,6 +122,9 @@ Install size: Lively 396 MB, Litely 5.9 MB (the app itself is 1 MB; the rest is 
 
 From then on Litely starts with Windows and sits in the system tray. Prefer no installer? **Litely-portable.zip** runs from any folder, and **Litely-samples.zip** has the sample videos with their sources.
 
+> [!TIP]
+> Closing the Library doesn't quit Litely: your wallpaper keeps playing from the system tray. To bring the Library back, click Litely's icon in the system tray (it may be under the **^** arrow) and choose **Open Litely**, or open **Litely** from Start.
+
 > [!NOTE]
 > Litely isn't code-signed yet, so Windows may say "Windows protected your PC". Select **More info**, then **Run anyway**.
 
