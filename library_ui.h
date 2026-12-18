@@ -2728,9 +2728,18 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       SetWindowPos(w,nullptr,suggested.left,suggested.top,suggested.right-suggested.left,suggested.bottom-suggested.top,SWP_NOZORDER|SWP_NOACTIVATE);
       return 0;
     }
-    case WM_CLOSE:
+    case WM_CLOSE:{
+      // New tray icons start hidden, so the first close says where Litely went.
+      auto file=(folder/L"settings.ini").wstring();
+      if(!GetPrivateProfileIntW(L"wallpaper",L"trayNote",0,file.c_str())){
+        NOTIFYICONDATAW note=icon;note.uFlags=NIF_INFO;note.dwInfoFlags=NIIF_NONE;
+        wcscpy_s(note.szInfoTitle,L"Litely is still running");
+        wcscpy_s(note.szInfo,L"Your wallpaper keeps playing. Open Litely from Start or the tray to change it.");
+        if(Shell_NotifyIconW(NIM_MODIFY,&note))WritePrivateProfileStringW(L"wallpaper",L"trayNote",L"1",file.c_str());
+      }
       DestroyWindow(w);
       return 0;
+    }
     case WM_GETMINMAXINFO:
       ((MINMAXINFO *)b)->ptMinTrackSize = {px(720), px(627)};
       return 0;
