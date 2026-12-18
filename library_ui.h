@@ -2710,6 +2710,7 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
         RECT bar;GetClientRect(w, &bar);bar.top = bar.bottom - px(60);
         InvalidateRect(w, &bar, FALSE);
         InvalidateRect(GetDlgItem(w, 102), nullptr, FALSE);
+        InvalidateRect(GetDlgItem(w, 109), nullptr, FALSE);
         return 0;
       }
       if (a == 6) {
