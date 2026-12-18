@@ -656,7 +656,15 @@ INT_PTR dialogTheme(HWND dialog,UINT message,WPARAM a,LPARAM b,DialogPainter pai
 const wchar_t *removeName=L"";
 bool removeCopy=false;
 void paintRemove(HWND,HDC dc){
-  paintText(dc,L"Remove “"+std::wstring(removeName)+L"” from your library?",{24,24,376,52},20,cText,FW_SEMIBOLD,DT_LEFT|DT_TOP|DT_SINGLELINE,textFace());
+  // A long name is shortened inside the quotes, so the question always ends visibly.
+  std::wstring name=removeName,title;
+  for(size_t keep=name.size();;keep--){
+    auto part=name.substr(0,keep);
+    while(!part.empty() && part.back()==L' ')part.pop_back();
+    title=L"Remove “"+part+(keep<name.size()?L"…":L"")+L"”?";
+    if(!keep || paintText(dc,title,{0,0,0,0},20,0,FW_SEMIBOLD,DT_CALCRECT|DT_SINGLELINE,textFace())<=352)break;
+  }
+  paintText(dc,title,{24,24,376,52},20,cText,FW_SEMIBOLD,DT_LEFT|DT_TOP|DT_SINGLELINE,textFace());
   paintText(dc,removeCopy?L"Litely deletes its playback copy. Your original video is kept.":L"The video file stays where it is. You can add it again any time.",{24,64,376,108},14,cMuted,FW_NORMAL,DT_LEFT|DT_WORDBREAK);
 }
 // Deletes what Litely made for a removed video: its stills, its battery copy and, for a playback copy, the copy itself.
