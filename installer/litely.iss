@@ -140,7 +140,7 @@ begin
       if ExpandConstant('{param:RELAUNCH|0}') = 'library' then
         Exec(ExpandConstant('{app}\Litely.exe'), '--library', '', SW_SHOWNORMAL, ewNoWait, Code)
       else
-        Exec(ExpandConstant('{app}\Litely.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
+        Exec(ExpandConstant('{app}\Litely.exe'), '--startup', '', SW_SHOWNORMAL, ewNoWait, Code);
     except
     end;
 end;

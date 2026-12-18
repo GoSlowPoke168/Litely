@@ -1752,7 +1752,7 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int) {
   int argc;
   auto argv = CommandLineToArgvW(GetCommandLine(), &argc);
   probe = argc == 4 && !wcscmp(argv[1], L"--probe");
-  // Started by Windows at sign-in: stay in the tray even without a wallpaper.
+  // Started by Windows at sign-in or reopened after a background update: stay in the tray. Any other launch opens the Library.
   bool startup = argc == 2 && !wcscmp(argv[1], L"--startup");
   // Relaunched by an update that was started from the Library: open it again.
   bool reopenLibrary = argc == 2 && !wcscmp(argv[1], L"--library");
@@ -1772,8 +1772,17 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int) {
   HANDLE singleton = nullptr;
   if (!probe) {
     singleton = CreateMutex(nullptr, FALSE, L"Local\\Litely.Tray");
-    if (!singleton || GetLastError() == ERROR_ALREADY_EXISTS)
+    if (!singleton || GetLastError() == ERROR_ALREADY_EXISTS) {
+      // Opened again from Start or a shortcut while it runs: show the running copy's Library.
+      HWND running = startup ? nullptr : FindWindow(L"LitelyController", nullptr);
+      if (running) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(running, &pid);
+        AllowSetForegroundWindow(pid);
+        PostMessage(running, WM_COMMAND, 10, 0);
+      }
       return 0;
+    }
   }
   if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)))
     return 1;
@@ -1887,7 +1896,7 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int) {
       visibility();
       if (paused)
         status(L"Litely - paused");
-      if ((source.empty() && !startup) || reopenLibrary)
+      if (!startup)
         openLibrary();
     }
     MSG m;
