@@ -1647,6 +1647,13 @@ std::vector<NoteLine> readNotes(const std::string &markdown){
     }
     else if(line.size()>1 && (line[0]==L'-' || line[0]==L'*') && line[1]==L' '){kind=2;line=line.substr(2);}
     if(kind==1 && (!_wcsnicmp(line.c_str(),L"Download",8) || !_wcsnicmp(line.c_str(),L"Checksum",8)))break;
+    // In the app each item is its bold lead-in, or else its first sentence; the details stay on GitHub.
+    if(kind!=1){
+      size_t end=line.compare(0,2,L"**")?std::wstring::npos:line.find(L"**",2);
+      if(end!=std::wstring::npos)line=line.substr(2,end-2);
+      else if(size_t stop=line.find(L". ");stop!=std::wstring::npos)line=line.substr(0,stop+1);
+      while(kind==2 && !line.empty() && wcschr(L".,:;",line.back()))line.pop_back();
+    }
     static const std::wregex link(LR"(\[([^\]]*)\]\([^)]*\))"),marks(LR"(\*\*|__|`)");
     line=std::regex_replace(std::regex_replace(line,link,L"$1"),marks,L"");
     lines.push_back({kind,line});
@@ -1656,9 +1663,12 @@ std::vector<NoteLine> readNotes(const std::string &markdown){
 }
 constexpr int whatsNewWide=460,whatsNewMost=340,bannerTall=150,notesTop=16+bannerTall+16;
 std::unique_ptr<Gdiplus::Bitmap> whatsNewArt;
-// Draws, or with dc null measures, the notes from top; returns the height used, stopping at limit.
+double notesScroll=0,notesTarget=0;int notesTall=0;bool notesBarHot=false,notesDragging=false;int notesGrab=0;Clock::time_point notesTick;
+// Draws, or with dc null measures, all the notes; scrolled by notesScroll and clipped to top..limit when drawing.
 int paintNotes(HDC dc,int top,int limit){
-  int y=top;
+  int y=top-(dc?(int)std::lround(notesScroll):0);
+  int saved=dc?SaveDC(dc):0;
+  if(dc)IntersectClipRect(dc,0,px(top),px(whatsNewWide),px(limit));
   HDC measure=CreateCompatibleDC(nullptr);
   for(auto &line:whatsNew){
     if(line.kind==3){y+=6;continue;}
@@ -1668,18 +1678,23 @@ int paintNotes(HDC dc,int top,int limit){
     {DeviceDC devicePixels(measure);auto old=SelectObject(measure,cachedFont(size,weight,textFace()));
      RECT pixels{0,0,px(box.right-box.left),0};DrawText(measure,line.text.c_str(),-1,&pixels,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
      box.bottom=y+dip(pixels.bottom)+1;SelectObject(measure,old);}
-    if(box.bottom>limit){
-      if(dc)paintText(dc,L"…",{28,y,whatsNewWide-28,y+20},14,cMuted);
-      y+=20;break;
-    }
-    if(dc){
+    if(dc && box.bottom>top && y<limit){
       if(line.kind==2)fillRound(dc,{30,y+8,35,y+13},cAccent,2.5f);
       paintText(dc,line.text,box,size,line.kind==1?cText:line.kind==2?cSoft:cMuted,weight,DT_LEFT|DT_WORDBREAK);
     }
     y=box.bottom+(line.kind==1?2:6);
   }
   DeleteDC(measure);
-  return y-top;
+  if(dc)RestoreDC(dc,saved);
+  return y-top+(dc?(int)std::lround(notesScroll):0);
+}
+int notesLimit(){return std::max(0,notesTall-whatsNewMost);}
+// The notes' scroll bar in layout units, as in Settings: a thin thumb that widens under the pointer.
+RECT notesThumb(){
+  int limit=notesLimit();
+  if(!limit)return {};
+  int view=whatsNewMost,tall=std::max(28,view*view/(view+limit)),top=notesTop+(int)((view-tall)*notesScroll/limit);
+  return {whatsNewWide-14,top,whatsNewWide-2,top+tall};
 }
 // The current wallpaper as a banner, as in the Library's preview, with the new version over it.
 void paintWhatsNew(HWND,HDC dc){
@@ -1691,6 +1706,28 @@ void paintWhatsNew(HWND,HDC dc){
   paintText(dc,L"Litely "+versionText(ownVersion()),{banner.left+16,banner.bottom-48,banner.right-16,banner.bottom-12},28,cText,FW_SEMIBOLD);
   if(whatsNew.empty())paintText(dc,L"See what changed in this version on GitHub.",{28,notesTop,whatsNewWide-28,notesTop+20},14,cMuted);
   else paintNotes(dc,notesTop,notesTop+whatsNewMost);
+  // Lines scrolled past an edge fade out instead of being sliced.
+  auto fade=[&](int edge,int toward,bool shown){
+    if(!shown)return;
+    Gdiplus::Graphics g(dc);Gdiplus::Color solid;solid.SetFromCOLORREF(cWindow);Gdiplus::Color clear(0,solid.GetR(),solid.GetG(),solid.GetB());
+    Gdiplus::LinearGradientBrush brush(Gdiplus::Point(0,px(edge)),Gdiplus::Point(0,px(toward)),solid,clear);
+    g.FillRectangle(&brush,0,px(std::min(edge,toward)),px(whatsNewWide-16),px(std::abs(toward-edge)));
+  };
+  fade(notesTop,notesTop+16,notesScroll>.5);
+  fade(notesTop+whatsNewMost,notesTop+whatsNewMost-16,notesScroll<notesLimit()-.5);
+  if(RECT thumb=notesThumb();thumb.bottom>thumb.top){
+    bool wide=notesBarHot || notesDragging;
+    fillRound(dc,{whatsNewWide-(wide?11:10),thumb.top+2,whatsNewWide-(wide?5:6),thumb.bottom-2},wide?cEdge:cLine,wide?3.f:2.f);
+  }
+}
+void scrollNotes(HWND w,double target){
+  notesTarget=std::clamp(target,0.,(double)notesLimit());
+  notesTick=Clock::now();
+  SetTimer(w,1,USER_TIMER_MINIMUM,nullptr);
+}
+void showNotesScroll(HWND w){
+  RECT area{0,px(notesTop),px(whatsNewWide),px(notesTop+whatsNewMost)};
+  InvalidateRect(w,&area,FALSE);
 }
 int whatsNewFooter=0;
 void paintWhatsNewDialog(HWND w,HDC dc){
@@ -1701,7 +1738,9 @@ void paintWhatsNewDialog(HWND w,HDC dc){
 INT_PTR CALLBACK whatsNewProc(HWND w,UINT m,WPARAM a,LPARAM b){
   if(m==WM_INITDIALOG){
     DpiScope scale(GetDpiForWindow(w));
-    int notes=whatsNew.empty()?20:std::min(paintNotes(nullptr,notesTop,notesTop+whatsNewMost),whatsNewMost+20);
+    notesScroll=notesTarget=0;notesBarHot=notesDragging=false;
+    notesTall=whatsNew.empty()?0:paintNotes(nullptr,notesTop,notesTop+whatsNewMost);
+    int notes=whatsNew.empty()?20:std::min(notesTall,whatsNewMost);
     whatsNewFooter=notesTop+notes+14;
     int tall=whatsNewFooter+16+32+20,link=measureText(L"Full notes on GitHub",14,FW_NORMAL)+24;
     sizeDialog(w,whatsNewWide,tall);
@@ -1716,6 +1755,34 @@ INT_PTR CALLBACK whatsNewProc(HWND w,UINT m,WPARAM a,LPARAM b){
     ShellExecuteW(nullptr,L"open",page.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return TRUE;
   }
   if(m==WM_COMMAND && (LOWORD(a)==IDOK || LOWORD(a)==IDCANCEL)){EndDialog(w,IDOK);return TRUE;}
+  if(m==WM_MOUSEWHEEL && notesLimit()){scrollNotes(w,notesTarget-GET_WHEEL_DELTA_WPARAM(a)*48./WHEEL_DELTA);return TRUE;}
+  if(m==WM_TIMER && a==1){
+    DpiScope scale(GetDpiForWindow(w));
+    // Eases toward the target by elapsed time, so uneven timer ticks don't show.
+    auto now=Clock::now();double seconds=std::chrono::duration<double>(now-notesTick).count();notesTick=now;
+    notesScroll+=(notesTarget-notesScroll)*(1-std::exp(-seconds/.06));
+    if(std::abs(notesTarget-notesScroll)<.5){notesScroll=notesTarget;KillTimer(w,1);}
+    showNotesScroll(w);return TRUE;
+  }
+  if(m==WM_MOUSEMOVE || m==WM_LBUTTONDOWN || m==WM_LBUTTONUP || m==WM_MOUSELEAVE){
+    DpiScope scale(GetDpiForWindow(w));
+    POINT at{dip(GET_X_LPARAM(b)),dip(GET_Y_LPARAM(b))};RECT thumb=notesThumb();
+    bool over=m!=WM_MOUSELEAVE && thumb.bottom>thumb.top && at.x>=whatsNewWide-14 && at.y>=notesTop && at.y<notesTop+whatsNewMost;
+    if(m==WM_LBUTTONDOWN && over){
+      // Pressing beside the thumb centres it there; dragging keeps the grab point under the pointer.
+      notesGrab=PtInRect(&thumb,at)?at.y-thumb.top:(thumb.bottom-thumb.top)/2;
+      notesDragging=true;SetCapture(w);
+    }
+    if(notesDragging && (m==WM_MOUSEMOVE || m==WM_LBUTTONDOWN)){
+      int tall=thumb.bottom-thumb.top;
+      notesScroll=notesTarget=std::clamp((at.y-notesGrab-notesTop)*(double)notesLimit()/std::max(1,whatsNewMost-tall),0.,(double)notesLimit());
+      KillTimer(w,1);
+    }
+    if(m==WM_LBUTTONUP && notesDragging){notesDragging=false;ReleaseCapture();}
+    if(m==WM_MOUSEMOVE){TRACKMOUSEEVENT track{sizeof track,TME_LEAVE,w};TrackMouseEvent(&track);}
+    if(over!=notesBarHot || notesDragging || m==WM_LBUTTONUP){notesBarHot=over;showNotesScroll(w);}
+    return FALSE;
+  }
   if(m==WM_DESTROY)whatsNewArt.reset();
   return FALSE;
 }
