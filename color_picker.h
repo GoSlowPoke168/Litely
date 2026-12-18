@@ -22,15 +22,16 @@ std::wstring hexText(COLORREF c){
 }
 
 struct ColorPanel{
-  HWND window=nullptr,hex=nullptr;
+  HWND window=nullptr,hex=nullptr,rgb[3]{};
   HFONT font=nullptr;
   double h=0,s=0,v=1;
   int drag=0;
   bool kept=false,typing=false,dropping=false;
   HBITMAP field=nullptr;int fieldHue=-1,fieldW=0,fieldH=0;
 } colorPanel;
-constexpr int panelWide=330,panelTall=360;
+constexpr int panelWide=330,panelTall=400;
 constexpr RECT fieldBox{16,16,314,184},hueBox{16,198,314,210},chipBox{16,225,60,255},hexBox{70,224,272,256};
+RECT rgbBox(int k){return {16+k*102,266,110+k*102,298};}
 COLORREF panelRaw(){return hsvColor(colorPanel.h,colorPanel.s,colorPanel.v);}
 
 void previewAccent(COLORREF c){
@@ -59,11 +60,16 @@ void closeColorPanel(bool keep){
   }else restoreAccentChoice();
   DestroyWindow(colorPanel.window);
 }
-void setPanelColor(COLORREF c,bool fromText=false){
+// Shows the color in every text box but the one being typed in (10 is Hex, 14 to 16 are R, G and B).
+void setPanelColor(COLORREF c,int typedIn=0){
   double h=colorPanel.h;
   hsvFromColor(c,h,colorPanel.s,colorPanel.v);
   if(colorPanel.s>0)colorPanel.h=h;
-  if(!fromText && colorPanel.hex){colorPanel.typing=true;SetWindowText(colorPanel.hex,hexText(c).c_str());colorPanel.typing=false;}
+  colorPanel.typing=true;
+  if(typedIn!=10 && colorPanel.hex)SetWindowText(colorPanel.hex,hexText(c).c_str());
+  int parts[3]={GetRValue(c),GetGValue(c),GetBValue(c)};
+  for(int k=0;k<3;k++)if(typedIn!=14+k && colorPanel.rgb[k])SetWindowText(colorPanel.rgb[k],std::to_wstring(parts[k]).c_str());
+  colorPanel.typing=false;
   previewAccent(readableAccent(c));
 }
 void drawField(HDC dc){
@@ -110,14 +116,24 @@ void paintColorPanel(HDC dc,RECT r){
   COLORREF raw=panelRaw(),shown=readableAccent(raw);
   drawKnob(dc,fieldBox.left+(float)colorPanel.s*(fieldBox.right-fieldBox.left),fieldBox.top+(1-(float)colorPanel.v)*(fieldBox.bottom-fieldBox.top),7,raw);
   drawKnob(dc,hueBox.left+(float)colorPanel.h*(hueBox.right-hueBox.left),(hueBox.top+hueBox.bottom)/2.f,8,hsvColor(colorPanel.h,1,1));
-  RECT before=chipBox,after=chipBox;before.right=after.left=(chipBox.left+chipBox.right)/2;
-  fillRound(dc,chipBox,accentBefore.mode?accentBefore.pick:autoAccent(),4);
-  fillRound(dc,after,shown,4);fillRect(dc,{after.left,after.top,after.left+4,after.bottom},shown);
+  {
+    // One rounded shape split down the middle, so the two halves share smooth edges.
+    Smooth smooth(dc);auto box=frect(chipBox);Gdiplus::GraphicsPath path;roundPath(path,box,fpx(4));
+    Gdiplus::LinearGradientBrush brush(Gdiplus::PointF(box.X-1,0),Gdiplus::PointF(box.GetRight()+1,0),Gdiplus::Color(),Gdiplus::Color());
+    Gdiplus::Color stops[4]={gdip(accentBefore.mode?accentBefore.pick:autoAccent()),gdip(accentBefore.mode?accentBefore.pick:autoAccent()),gdip(shown),gdip(shown)};
+    Gdiplus::REAL places[4]={0,.5f,.5f,1};
+    brush.SetInterpolationColors(stops,places,4);smooth.g.FillPath(&brush,&path);
+  }
   strokeRound(dc,chipBox,RGB(255,255,255),4,1,30);
   fillRound(dc,hexBox,cWindow,4);strokeRound(dc,hexBox,GetFocus()==colorPanel.hex?cAccent:cLine,4,1);
   paintText(dc,L"Hex",{hexBox.left+12,hexBox.top,hexBox.left+44,hexBox.bottom},14,cMuted,FW_NORMAL,DT_LEFT|DT_VCENTER|DT_SINGLELINE,nullptr,true);
+  for(int k=0;k<3;k++){
+    RECT box=rgbBox(k);
+    fillRound(dc,box,cWindow,4);strokeRound(dc,box,GetFocus()==colorPanel.rgb[k]?cAccent:cLine,4,1);
+    paintText(dc,k==0?L"R":k==1?L"G":L"B",{box.left+12,box.top,box.left+32,box.bottom},14,cMuted,FW_NORMAL,DT_LEFT|DT_VCENTER|DT_SINGLELINE,nullptr,true);
+  }
   paintText(dc,shown!=raw?L"Lightened a little so button text stays readable.":L"Buttons and highlights change as you pick.",
-            {16,268,314,300},12,cSmall,FW_NORMAL,DT_LEFT|DT_WORDBREAK);
+            {16,308,314,340},12,cSmall,FW_NORMAL,DT_LEFT|DT_WORDBREAK);
 }
 void pickAt(POINT p){
   double x=dip(p.x),y=dip(p.y);
@@ -130,7 +146,7 @@ void pickAt(POINT p){
 LRESULT CALLBACK hexProc(HWND w,UINT m,WPARAM a,LPARAM b,UINT_PTR,DWORD_PTR){
   if(m==WM_KEYDOWN && (a==VK_RETURN || a==VK_ESCAPE)){closeColorPanel(a==VK_RETURN);return 0;}
   if(m==WM_CHAR && (a==VK_RETURN || a==VK_ESCAPE))return 0;
-  if(m==WM_SETFOCUS || m==WM_KILLFOCUS){RECT box{px(hexBox.left),px(hexBox.top),px(hexBox.right),px(hexBox.bottom)};InvalidateRect(GetParent(w),&box,FALSE);}
+  if(m==WM_SETFOCUS || m==WM_KILLFOCUS)InvalidateRect(GetParent(w),nullptr,FALSE);
   return DefSubclassProc(w,m,a,b);
 }
 LRESULT CALLBACK colorPanelProc(HWND w,UINT m,WPARAM a,LPARAM b){
@@ -166,7 +182,15 @@ LRESULT CALLBACK colorPanelProc(HWND w,UINT m,WPARAM a,LPARAM b){
       wchar_t text[16]{};GetWindowText(colorPanel.hex,text,16);
       const wchar_t *digits=text[0]==L'#'?text+1:text;unsigned value=0;wchar_t extra=0;
       if(wcslen(digits)==6 && swscanf_s(digits,L"%6x%c",&value,&extra,1)==1)
-        {setPanelColor(RGB(value>>16&255,value>>8&255,value&255),true);InvalidateRect(w,nullptr,FALSE);}
+        {setPanelColor(RGB(value>>16&255,value>>8&255,value&255),10);InvalidateRect(w,nullptr,FALSE);}
+    }else if(LOWORD(a)>=14 && LOWORD(a)<=16 && HIWORD(a)==EN_CHANGE && !colorPanel.typing){
+      int parts[3];
+      for(int k=0;k<3;k++){
+        wchar_t text[8]{};GetWindowText(colorPanel.rgb[k],text,8);
+        parts[k]=*text?_wtoi(text):-1;
+        if(parts[k]<0 || parts[k]>255)return 0;
+      }
+      setPanelColor(RGB(parts[0],parts[1],parts[2]),LOWORD(a));InvalidateRect(w,nullptr,FALSE);
     }else if(LOWORD(a)==11)closeColorPanel(true);
     else if(LOWORD(a)==12)closeColorPanel(false);
     else if(LOWORD(a)==13)startEyedropper();
@@ -211,7 +235,7 @@ void openColorPanel(COLORREF start){
     wc.hCursor=LoadCursor(nullptr,IDC_ARROW);RegisterClass(&wc);registered=true;
   }
   HWND row=GetDlgItem(libraryWindow,113);RECT rowBox;GetWindowRect(row,&rowBox);
-  RECT swatch=swatchRect(8);
+  RECT swatch=swatchRect(9);
   int x=rowBox.left+px(swatch.left)-px(16),below=rowBox.top-settingsCut[113]+px(swatch.bottom)+px(10);
   MONITORINFO monitor{sizeof monitor};GetMonitorInfo(MonitorFromWindow(libraryWindow,MONITOR_DEFAULTTONEAREST),&monitor);
   RECT work=monitor.rcWork;
@@ -230,12 +254,24 @@ void openColorPanel(COLORREF start){
   SendMessage(colorPanel.hex,EM_SETLIMITTEXT,7,0);
   SendMessage(colorPanel.hex,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,0);
   SetWindowSubclass(colorPanel.hex,hexProc,0,0);
+  auto addRgb=[&]{
+    for(int k=0;k<3;k++){
+      RECT box=rgbBox(k);
+      colorPanel.rgb[k]=CreateWindowEx(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL|ES_NUMBER,
+                                       px(box.left+32),px(box.top+6),px(box.right-box.left-44),px(20),panel,(HMENU)(INT_PTR)(14+k),instance,nullptr);
+      SendMessage(colorPanel.rgb[k],WM_SETFONT,(WPARAM)colorPanel.font,FALSE);
+      SendMessage(colorPanel.rgb[k],EM_SETLIMITTEXT,3,0);
+      SendMessage(colorPanel.rgb[k],EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,0);
+      SetWindowSubclass(colorPanel.rgb[k],hexProc,0,0);
+    }
+  };
   int useWide=measureText(L"Use color",14,FW_SEMIBOLD)+32,cancelWide=measureText(L"Cancel",14,FW_NORMAL)+32;
   struct{int id;const wchar_t *label;RECT box;} buttons[]={
     {13,L"Pick from screen",{282,224,314,256}},
-    {12,L"Cancel",{314-useWide-8-cancelWide,312,314-useWide-8,344}},
-    {11,L"Use color",{314-useWide,312,314,344}}};
+    {12,L"Cancel",{314-useWide-8-cancelWide,352,314-useWide-8,384}},
+    {11,L"Use color",{314-useWide,352,314,384}}};
   for(auto &button:buttons){
+    if(button.id==12)addRgb();
     HWND control=CreateWindowEx(0,L"BUTTON",button.label,WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW,px(button.box.left),px(button.box.top),
                                 px(button.box.right-button.box.left),px(button.box.bottom-button.box.top),panel,(HMENU)(INT_PTR)button.id,instance,nullptr);
     SetWindowSubclass(control,uiButtonProc,0,0);

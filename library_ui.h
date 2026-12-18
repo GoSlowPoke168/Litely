@@ -2360,14 +2360,15 @@ LRESULT CALLBACK uiButtonProc(HWND w,UINT m,WPARAM a,LPARAM b,UINT_PTR,DWORD_PTR
   if(m==WM_ERASEBKGND)return 1;
   if(id==113 && m==WM_LBUTTONUP){
     POINT at{dip(GET_X_LPARAM(b)),dip(GET_Y_LPARAM(b)+settingsCut[113])};
-    for(int k=0;k<10;k++){
+    for(int k=0;k<11;k++){
+      if(k==8 && accentCustom==CLR_INVALID)continue;
       RECT box=swatchRect(k);InflateRect(&box,3,3);
       if(!PtInRect(&box,at))continue;
       if(k<8){accentPick=accentPresets[k];break;}
-      if(k==8 && accentCustom!=CLR_INVALID && !customChosen()){accentPick=accentCustom;break;}
+      if(k==8){accentPick=accentCustom;break;}
       accentBefore={accentMode,accentPick};
-      accentPick=k==8 && accentCustom!=CLR_INVALID?accentCustom:cAccent;
-      colorAction=k==8?1:2;
+      accentPick=cAccent;
+      colorAction=k==9?1:2;
     }
   }
   if(m==WM_LBUTTONDOWN)SendMessage(GetParent(w),WM_CHANGEUISTATE,MAKEWPARAM(UIS_SET,UISF_HIDEFOCUS),0);
@@ -2469,21 +2470,25 @@ void saveCustomAccent(){
   swprintf_s(text,L"%02x%02x%02x",GetRValue(accentCustom),GetGValue(accentCustom),GetBValue(accentCustom));
   WritePrivateProfileStringW(L"wallpaper",L"accentCustom",text,(folder/L"settings.ini").c_str());
 }
-RECT swatchRect(int k){return k<8?RECT{44+k*32,40,68+k*32,64}:k==8?RECT{316,40,340,64}:RECT{348,40,372,64};}
+// After the presets: the custom color (only once one is made), the color picker and the eyedropper.
+RECT swatchRect(int k){
+  int x=k<8?44+k*32:316+32*(k-8-(k>8 && accentCustom==CLR_INVALID));
+  return {x,40,x+24,64};
+}
 bool customChosen(){
   return accentMode && accentCustom!=CLR_INVALID && accentPick==accentCustom &&
          std::find(std::begin(accentPresets),std::end(accentPresets),accentPick)==std::end(accentPresets);
 }
-// Eight presets, then a short divider, the custom color (a plus until one is made) and the eyedropper.
+// Eight presets, then a short divider, the custom color, the color picker and the eyedropper.
 void drawSwatches(HDC dc,RECT r){
-  for(int k=0;k<10;k++){
+  for(int k=0;k<11;k++){
+    if(k==8 && accentCustom==CLR_INVALID)continue;
     RECT box=swatchRect(k);OffsetRect(&box,r.left,r.top);
-    bool custom=k==8 && accentCustom!=CLR_INVALID;
     COLORREF fill=k<8?accentPresets[k]:accentCustom;
     if(k<8?accentMode && accentPick==accentPresets[k]:k==8 && customChosen()){RECT ring=box;InflateRect(&ring,3,3);strokeRound(dc,ring,fill,7,2);}
-    if(k<8 || custom){fillRound(dc,box,fill,4);strokeRound(dc,box,RGB(255,255,255),4,1,30);continue;}
+    if(k<=8){fillRound(dc,box,fill,4);strokeRound(dc,box,RGB(255,255,255),4,1,30);continue;}
     strokeRound(dc,box,cEdge,4,1);
-    paintIcon(dc,k==8?L"\uE710":L"\uEF3C",box,k==8?12:14,cText);
+    paintIcon(dc,k==9?L"\uE790":L"\uEF3C",box,14,cText);
   }
   UiDC mapping(dc);
   panel(dc,{r.left+303,r.top+42,r.left+304,r.top+62},cLine);
