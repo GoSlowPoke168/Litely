@@ -77,7 +77,8 @@ jobs:
         shell: pwsh
         run: |
           $sums = Get-Content build\installer\SHA256SUMS.txt -Raw
-          $notes = "Write the changes here before publishing.`n`n## Checksums (SHA-256)`n`n``````n$sums``````"
+          $fence = '```'
+          $notes = "Write the changes here before publishing.`n`n## Checksums (SHA-256)`n`n$fence`n$sums$fence"
           $title = 'Litely ' + "${{ github.ref_name }}".TrimStart('v')
           gh release create "${{ github.ref_name }}" build\installer\Litely-Setup.exe build\installer\Litely-Update.exe build\installer\Litely-portable.zip build\installer\Litely-samples.zip `
             --repo "${{ github.repository }}" --draft --title $title --notes $notes
