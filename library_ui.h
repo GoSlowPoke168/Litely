@@ -2621,14 +2621,14 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       bool grid=gridMode();
       int hero=heroBottom(cw,ch);
       move(libraryScroll,12,122,sideWidth-24,grid?ch-186:ch-226);
-      move(GetDlgItem(w,101),sideWidth-130,80,118,32);
+      move(GetDlgItem(w,101),sideWidth-130,78,118,36);
       if(grid){move(GetDlgItem(w,106),12,ch-48,110,36);move(GetDlgItem(w,108),126,ch-48,120,36);}
       else{move(GetDlgItem(w,106),12,ch-92,sideWidth-24,36);move(GetDlgItem(w,108),12,ch-50,sideWidth-24,36);}
       const wchar_t *caption=actionCaption();
       int actionWidth=!wcscmp(caption,L"Set wallpaper")?128:!wcscmp(caption,L"Resume")?96:88;
       move(GetDlgItem(w,102),cw-28-actionWidth,sideFull?ch-46:hero+18,actionWidth,32);
       // At full width, Remove sits left of Add video and acts on the selected tile.
-      if(sideFull)move(GetDlgItem(w,109),sideWidth-238,80,100,32);
+      if(sideFull)move(GetDlgItem(w,109),sideWidth-238,78,100,36);
       else move(GetDlgItem(w,109),cw-28-actionWidth-108,hero+18,100,32);
       move(GetDlgItem(w,107),sideWidth+18,80,104,32);
       layoutSettings(cw);
