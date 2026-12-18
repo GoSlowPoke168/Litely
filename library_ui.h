@@ -91,6 +91,15 @@ constexpr COLORREF accentPresets[8]={RGB(215,196,255),RGB(169,199,255),RGB(143,2
 int accentMode=0;
 RECT swatchRect(int k);
 COLORREF accentPick=defaultAccent,accentCustom=CLR_INVALID;
+int swatchHot=-1,swatchDown=-1;
+int swatchAt(POINT at){
+  for(int k=0;k<11;k++){
+    if(k==8 && accentCustom==CLR_INVALID)continue;
+    RECT box=swatchRect(k);InflateRect(&box,3,3);
+    if(PtInRect(&box,at))return k;
+  }
+  return -1;
+}
 COLORREF hlsColor(double hue,double light,double saturation);
 // The accent fills buttons under dark text, so a custom color is lightened, keeping its hue, until that text stays readable.
 COLORREF readableAccent(COLORREF c){
@@ -110,6 +119,7 @@ int colorAction=0;
 bool customChosen();
 void openColorPanel(COLORREF start);
 void startEyedropper();
+bool previewingAccent();
 bool fontExists(const wchar_t *family){
   HDC dc=GetDC(nullptr);LOGFONT query{};query.lfCharSet=DEFAULT_CHARSET;wcscpy_s(query.lfFaceName,family);
   bool found=false;
@@ -2359,17 +2369,15 @@ LRESULT CALLBACK uiButtonProc(HWND w,UINT m,WPARAM a,LPARAM b,UINT_PTR,DWORD_PTR
   // These controls paint every pixel themselves, so an erase would only flash the old background.
   if(m==WM_ERASEBKGND)return 1;
   if(id==113 && m==WM_LBUTTONUP){
-    POINT at{dip(GET_X_LPARAM(b)),dip(GET_Y_LPARAM(b)+settingsCut[113])};
-    for(int k=0;k<11;k++){
-      if(k==8 && accentCustom==CLR_INVALID)continue;
-      RECT box=swatchRect(k);InflateRect(&box,3,3);
-      if(!PtInRect(&box,at))continue;
-      if(k<8){accentPick=accentPresets[k];break;}
-      if(k==8){accentPick=accentCustom;break;}
-      accentBefore={accentMode,accentPick};
-      accentPick=cAccent;
-      colorAction=k==9?1:2;
-    }
+    int k=swatchAt({dip(GET_X_LPARAM(b)),dip(GET_Y_LPARAM(b)+settingsCut[113])});
+    if(k>=0 && k<8)accentPick=accentPresets[k];
+    else if(k==8)accentPick=accentCustom;
+    else if(k>8){accentBefore={accentMode,accentPick};accentPick=cAccent;colorAction=k==9?1:2;}
+  }
+  if(id==113 && (m==WM_MOUSEMOVE || m==WM_LBUTTONDOWN || m==WM_LBUTTONUP || m==WM_MOUSELEAVE)){
+    int hot=m==WM_MOUSELEAVE?-1:swatchAt({dip(GET_X_LPARAM(b)),dip(GET_Y_LPARAM(b)+settingsCut[113])});
+    int down=m==WM_LBUTTONDOWN?hot:m==WM_LBUTTONUP || m==WM_MOUSELEAVE?-1:swatchDown;
+    if(hot!=swatchHot || down!=swatchDown){swatchHot=hot;swatchDown=down;InvalidateRect(w,nullptr,FALSE);}
   }
   if(m==WM_LBUTTONDOWN)SendMessage(GetParent(w),WM_CHANGEUISTATE,MAKEWPARAM(UIS_SET,UISF_HIDEFOCUS),0);
   if(m==WM_MOUSEMOVE){
@@ -2485,13 +2493,17 @@ void drawSwatches(HDC dc,RECT r){
     if(k==8 && accentCustom==CLR_INVALID)continue;
     RECT box=swatchRect(k);OffsetRect(&box,r.left,r.top);
     COLORREF fill=k<8?accentPresets[k]:accentCustom;
-    if(k<8?accentMode && accentPick==accentPresets[k]:k==8 && customChosen()){RECT ring=box;InflateRect(&ring,3,3);strokeRound(dc,ring,fill,7,2);}
-    if(k<=8){fillRound(dc,box,fill,4);strokeRound(dc,box,RGB(255,255,255),4,1,30);continue;}
-    strokeRound(dc,box,cEdge,4,1);
+    bool hot=swatchHot==k,down=hot && swatchDown==k;
+    bool chosen=k<8?accentMode && accentPick==accentPresets[k]:k==8 && customChosen();
+    if(chosen || hot){RECT ring=box;InflateRect(&ring,3,3);strokeRound(dc,ring,k<=8?fill:cSoft,7,2,chosen?255:110);}
+    if(down)InflateRect(&box,-1,-1);
+    if(k<=8){fillRound(dc,box,hot && !down?mixColor(fill,RGB(255,255,255),.15):fill,4);strokeRound(dc,box,RGB(255,255,255),4,1,30);continue;}
+    if(down || hot)fillRound(dc,box,down?cAccentPress:cHover,4);
+    strokeRound(dc,box,hot?cSoft:cEdge,4,1);
     paintIcon(dc,k==9?L"\uE790":L"\uEF3C",box,14,cText);
   }
   UiDC mapping(dc);
-  panel(dc,{r.left+303,r.top+42,r.left+304,r.top+62},cLine);
+  panel(dc,{r.left+303,r.top+42,r.left+304,r.top+62},cMuted);
 }
 const wchar_t *choiceDescription(int id){
   if(id==112){
@@ -2718,7 +2730,7 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       }
       if (a == 1 && !IsIconic(w)) {
         static fs::path shownSource;static bool shownPaused=false,shownSaver=false,shownGone=false;
-        refreshAccent();
+        if(!previewingAccent())refreshAccent();
         if(shownSource!=source || shownPaused!=paused || shownSaver!=batteryOverride || shownGone!=sourceGone){
           shownSource=source;shownPaused=paused;shownSaver=batteryOverride;shownGone=sourceGone;InvalidateRect(libraryList,nullptr,FALSE);
         }
@@ -3017,7 +3029,7 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       // A finished row is kept and copied while Settings scrolls; anything it shows changing redraws it.
       std::wstring key=std::to_wstring(full.right)+L"|"+std::to_wstring(full.bottom)+L"|"+std::to_wstring(libraryDpi)+L"|"+
                        std::to_wstring(checked)+std::to_wstring(hot)+std::to_wstring(focus)+L"|"+std::to_wstring(cAccent)+L"|"+
-                       std::to_wstring(accentMode)+L"|"+std::to_wstring(accentPick)+L"|"+std::to_wstring(accentCustom)+L"|"+label+L"|"+description;
+                       std::to_wstring(accentMode)+L"|"+std::to_wstring(accentPick)+L"|"+std::to_wstring(accentCustom)+L"|"+(id==113?std::to_wstring(swatchHot)+L","+std::to_wstring(swatchDown):L"")+L"|"+label+L"|"+description;
       auto &kept=settingsRowCache[id];
       HDC dc=CreateCompatibleDC(draw.hdc);
       if(!kept.bitmap || kept.key!=key){

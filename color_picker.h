@@ -34,11 +34,16 @@ constexpr RECT fieldBox{16,16,314,184},hueBox{16,198,314,210},chipBox{16,225,60,
 RECT rgbBox(int k){return {16+k*102,266,110+k*102,298};}
 COLORREF panelRaw(){return hsvColor(colorPanel.h,colorPanel.s,colorPanel.v);}
 
+bool previewingAccent(){return colorPanel.window!=nullptr;}
 void previewAccent(COLORREF c){
   setAccent(c);
   clearRowCache();
   if(libraryWindow)RedrawWindow(libraryWindow,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
-  if(colorPanel.window)RedrawWindow(colorPanel.window,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
+  // The text boxes don't use the accent, and repainting them would flash their text.
+  if(colorPanel.window){
+    InvalidateRect(colorPanel.window,nullptr,FALSE);
+    for(int id:{11,12,13})InvalidateRect(GetDlgItem(colorPanel.window,id),nullptr,FALSE);
+  }
 }
 void showAccentChoice(){
   if(!libraryWindow)return;
@@ -65,10 +70,14 @@ void setPanelColor(COLORREF c,int typedIn=0){
   double h=colorPanel.h;
   hsvFromColor(c,h,colorPanel.s,colorPanel.v);
   if(colorPanel.s>0)colorPanel.h=h;
+  // Only text that changed is set, so the boxes don't redraw on every drag step.
+  auto show=[](HWND box,const std::wstring &text){
+    wchar_t now[16]{};if(box && (GetWindowText(box,now,16),text!=now))SetWindowText(box,text.c_str());
+  };
   colorPanel.typing=true;
-  if(typedIn!=10 && colorPanel.hex)SetWindowText(colorPanel.hex,hexText(c).c_str());
+  if(typedIn!=10)show(colorPanel.hex,hexText(c));
   int parts[3]={GetRValue(c),GetGValue(c),GetBValue(c)};
-  for(int k=0;k<3;k++)if(typedIn!=14+k && colorPanel.rgb[k])SetWindowText(colorPanel.rgb[k],std::to_wstring(parts[k]).c_str());
+  for(int k=0;k<3;k++)if(typedIn!=14+k)show(colorPanel.rgb[k],std::to_wstring(parts[k]));
   colorPanel.typing=false;
   previewAccent(readableAccent(c));
 }
@@ -241,7 +250,7 @@ void openColorPanel(COLORREF start){
   RECT work=monitor.rcWork;
   int y=below+px(panelTall)<=work.bottom?below:rowBox.top-settingsCut[113]+px(swatch.top)-px(10)-px(panelTall);
   x=std::clamp(x,(int)work.left,(int)work.right-px(panelWide));y=std::clamp(y,(int)work.top,(int)work.bottom-px(panelTall));
-  colorPanel.window=CreateWindowEx(WS_EX_TOOLWINDOW|WS_EX_CONTROLPARENT,L"LitelyColor",L"Custom color",WS_POPUP,
+  colorPanel.window=CreateWindowEx(WS_EX_TOOLWINDOW|WS_EX_CONTROLPARENT,L"LitelyColor",L"Custom color",WS_POPUP|WS_CLIPCHILDREN,
                                    x,y,px(panelWide),px(panelTall),libraryWindow,nullptr,instance,nullptr);
   HWND panel=colorPanel.window;
   if(!panel)return;
