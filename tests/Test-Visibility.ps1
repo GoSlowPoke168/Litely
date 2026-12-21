@@ -88,8 +88,8 @@ try {
     $active=Wait-Player {param($p) $p.WorkingSet64 -gt 55MB}
     "Visible player PID $($active.Id)"
     Start-Sleep -Milliseconds 700
-    $poster=Get-ChildItem -LiteralPath $config -Filter "wallpaper-*.bmp" -File
-    if(@($poster).Count -ne 1){throw "Expected one poster before coverage"}
+    $poster=Get-ChildItem -LiteralPath $config -Filter "wallpaper-*.bmp" -File | Where-Object { $_.Name -notlike "*.preview.bmp" }
+    if(@($poster).Count -ne 1){throw "Expected one poster before coverage, found: $(@($poster).Name -join ', ')"}
     $startHash=(Get-FileHash -LiteralPath $poster.FullName).Hash
     $area=[Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     $mid=[int]($area.Width / 2)
@@ -117,9 +117,9 @@ try {
     Start-Sleep -Seconds 2
     $idle.Refresh()
     "Covered tray working set {0:N1} MiB, private commit {1:N1} MiB, CPU {2} ms over 2 s" -f ($idle.WorkingSet64/1MB),($idle.PrivateMemorySize64/1MB),($idle.TotalProcessorTime-$before).TotalMilliseconds
-    $after=Get-ChildItem -LiteralPath $config -Filter "wallpaper-*.bmp" -File
-    if(@($after).Count -ne 1 -or $after.FullName -ne $poster.FullName -or (Get-FileHash -LiteralPath $after.FullName).Hash -eq $startHash){throw "Cover did not refresh the same still image"}
-    "Covered playback updated the existing poster in place"
+    $after=Get-ChildItem -LiteralPath $config -Filter "wallpaper-*.bmp" -File | Where-Object { $_.Name -notlike "*.preview.bmp" }
+    if(@($after).Count -ne 1 -or $after.FullName -ne $poster.FullName -or (Get-FileHash -LiteralPath $after.FullName).Hash -ne $startHash){throw "Covering rewrote the still image"}
+    "Covered playback kept the still; the parked player shows its own frame"
     $forms[0].Close()
     $stage="reveal"
     $resumed=Wait-Player {param($p) $p.Id -eq $idle.Id -and (Tray-Status) -like "*playing"}

@@ -421,7 +421,7 @@ void updateBattery() {
   if (next) {
     if (!paused && !parked && ready && presented && !applyingPause)
       freeze(false);
-    else if (!applyingPause)
+    else if (!applyingPause && !closeWithStill())
       closePlayer();
     status(L"Litely - paused for Energy Saver");
   } else if (!paused && !applyingPause)
