@@ -80,6 +80,8 @@ void stopBatteryCopy(bool cancelled);
 extern bool batteryFps;
 extern HANDLE batteryCopyProcess;
 bool posterPending = false, presented = false, parked = false, pauseFading = false;
+// stillStale: a covered, parked player's frame isn't Windows' still yet. closeAfterStill: close once that still is applied.
+bool stillStale = false, closeAfterStill = false;
 bool mediaStarted = false, applyingPause = false, resumeAfterPause = false;
 std::thread pauseWorker;
 bool inspectQueued = false, probe = false, layoutDirty = true;
@@ -214,7 +216,7 @@ void closePlayer() {
     engine->Shutdown();
   }
   leanClose();
-  ready = presented = parked = false;
+  ready = presented = parked = closeAfterStill = false;
   engine.Reset();
   for (auto &d : displays) {
     d.visual.Reset();
@@ -869,7 +871,9 @@ UINT releaseDelay() {
 }
 void parkPlayer() {
   // A manual pause is usually long, so only covers keep the player; the probe measures that parked resume.
-  if (maximumSavings || batteryOverride || locked || screenOff || (paused && !probe))
+  bool release = closeAfterStill;
+  closeAfterStill = false;
+  if (release || maximumSavings || batteryOverride || locked || screenOff || (paused && !probe))
     closePlayer();
   else if ((parked = ready)) {
     trimDevice();
@@ -953,7 +957,7 @@ void freeze(bool manual = true) {
   capture(lastFrame.Get());
   lastFrame.Reset();
   leanDropStill();
-  posterPending = freezePending = false;
+  posterPending = freezePending = stillStale = false;
   paused = manual;
   if (probe) {
     finishPause();
@@ -977,6 +981,15 @@ void freeze(bool manual = true) {
     }
     PostMessage(window, PosterApplied, static_cast<WPARAM>(result), 0);
   });
+}
+// Closing a covered, parked player: Windows' still is set to its frame first, so the desktop matches when it shows.
+// Returns true when that is under way; the player then closes once the still is applied.
+bool closeWithStill() {
+  if (!stillStale || !parked || applyingPause || probe || (leanActive && !leanHasFrame()))
+    return false;
+  closeAfterStill = true;
+  freeze(false);
+  return true;
 }
 struct Coverage {
   HRGN region;
@@ -1056,16 +1069,24 @@ void visibility() {
   if (applyingPause)
     return;
   if (layoutDirty) {
+    if (closeWithStill())
+      return;
     closePlayer();
     displays.clear();
     EnumDisplayMonitors(nullptr, nullptr, collectMonitor, 0);
     layoutDirty = false;
   }
-  if (parked && (locked || screenOff))
+  if (parked && (locked || screenOff)) {
+    if (closeWithStill())
+      return;
     closePlayer();
+  }
   if (batteryOverride && !posterPending) {
-    if (parked)
+    if (parked) {
+      if (closeWithStill())
+        return;
       closePlayer();
+    }
     status(L"Litely - paused for Energy Saver");
     return;
   }
@@ -1462,7 +1483,7 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
                                           (folder / L"settings.ini").c_str()))
             throw HRESULT_FROM_WIN32(GetLastError());
           maximumSavings = selected;
-          if (parked && maximumSavings && !applyingPause)
+          if (parked && maximumSavings && !applyingPause && !closeWithStill())
             closePlayer();
         }
         return 0;
@@ -1806,7 +1827,7 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
       }
       if (a == Release) {
         KillTimer(w, Release);
-        if (parked && covered && !applyingPause) {
+        if (parked && covered && !applyingPause && !closeWithStill()) {
           closePlayer();
           if (!libraryWindow)
             trimMemory();
@@ -1816,7 +1837,12 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         KillTimer(w, Unload);
         if (covered && !freezePending && !posterPending) {
           CancelWaitableTimer(ticks);
-          if (presented)
+          // A kept player shows its paused frame itself, so window switches don't make Explorer re-encode a new still.
+          if (presented && !maximumSavings && !batteryOverride && !locked && !screenOff) {
+            stillStale = true;
+            parkPlayer();
+            saveState();
+          } else if (presented)
             freeze(false);
           else {
             closePlayer();
