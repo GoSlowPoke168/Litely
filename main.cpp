@@ -576,6 +576,103 @@ void wallpaperOnAllDesktops(const fs::path &path) {
   using Update = HRESULT(STDMETHODCALLTYPE *)(IUnknown *, HSTRING);
   reinterpret_cast<Update>((*reinterpret_cast<void ***>(desktops.Get()))[18])(desktops.Get(), value);
 }
+bool litelyStill(const std::wstring &path) {
+  auto prefix = folder.wstring() + L"\\";
+  return !_wcsnicmp(path.c_str(), prefix.c_str(), prefix.size());
+}
+// Keeps the wallpaper Litely is about to replace, so uninstalling can put it back.
+void rememberWallpaper(IDesktopWallpaper *wallpaper) {
+  UINT count = 0;
+  if (FAILED(wallpaper->GetMonitorDevicePathCount(&count)) || !count)
+    return;
+  std::vector<std::pair<std::wstring, std::wstring>> shown;
+  for (UINT i = 0; i < count; i++) {
+    PWSTR id = nullptr, path = nullptr;
+    bool read = SUCCEEDED(wallpaper->GetMonitorDevicePathAt(i, &id)) &&
+                SUCCEEDED(wallpaper->GetWallpaper(id, &path)) && id && path;
+    if (read)
+      shown.emplace_back(id, path);
+    CoTaskMemFree(id);
+    CoTaskMemFree(path);
+    if (!read || litelyStill(shown.back().second))
+      return;
+  }
+  DESKTOP_WALLPAPER_POSITION style = DWPOS_FILL;
+  wallpaper->GetPosition(&style);
+  auto file = (folder / L"settings.ini").wstring();
+  WritePrivateProfileStringW(L"restore", nullptr, nullptr, file.c_str());
+  WritePrivateProfileStringW(L"restore", L"position", std::to_wstring(style).c_str(), file.c_str());
+  WritePrivateProfileStringW(L"restore", L"count", std::to_wstring(shown.size()).c_str(), file.c_str());
+  for (size_t i = 0; i < shown.size(); i++) {
+    auto n = std::to_wstring(i);
+    WritePrivateProfileStringW(L"restore", (L"monitor" + n).c_str(), shown[i].first.c_str(), file.c_str());
+    WritePrivateProfileStringW(L"restore", (L"path" + n).c_str(), shown[i].second.c_str(), file.c_str());
+  }
+}
+// --restore-wallpaper, run by the uninstaller: puts back the wallpaper Litely replaced, unless the user has picked another since.
+// Without a saved one, the newest image in Windows' wallpaper history (which Litely keeps its stills out of) stands in.
+int restoreWallpaper() {
+  ComPtr<IDesktopWallpaper> wallpaper;
+  if (FAILED(CoCreateInstance(CLSID_DesktopWallpaper, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&wallpaper))))
+    return 1;
+  UINT count = 0;
+  bool showing = false;
+  wallpaper->GetMonitorDevicePathCount(&count);
+  for (UINT i = 0; i < count; i++) {
+    PWSTR id = nullptr, path = nullptr;
+    if (SUCCEEDED(wallpaper->GetMonitorDevicePathAt(i, &id)) &&
+        SUCCEEDED(wallpaper->GetWallpaper(id, &path)) && path && litelyStill(path))
+      showing = true;
+    CoTaskMemFree(id);
+    CoTaskMemFree(path);
+  }
+  if (!showing)
+    return 0;
+  auto file = (folder / L"settings.ini").wstring();
+  auto read = [&](const std::wstring &key) {
+    std::wstring value(32768, L'\0');
+    value.resize(GetPrivateProfileStringW(L"restore", key.c_str(), L"", value.data(), 32768, file.c_str()));
+    return value;
+  };
+  auto usable = [](const std::wstring &path) {
+    std::error_code ignored;
+    return path.empty() || fs::exists(path, ignored);
+  };
+  std::vector<std::pair<std::wstring, std::wstring>> saved;
+  int savedCount = GetPrivateProfileIntW(L"restore", L"count", 0, file.c_str());
+  for (int i = 0; i < savedCount; i++)
+    saved.emplace_back(read(L"monitor" + std::to_wstring(i)), read(L"path" + std::to_wstring(i)));
+  bool alike = !saved.empty() && std::all_of(saved.begin(), saved.end(),
+                                             [&](auto &s) { return !_wcsicmp(s.second.c_str(), saved[0].second.c_str()); });
+  std::wstring everywhere;
+  bool restored = false;
+  if (alike && usable(saved[0].second)) {
+    restored = SUCCEEDED(wallpaper->SetWallpaper(nullptr, saved[0].second.c_str()));
+    everywhere = saved[0].second;
+  } else if (!alike)
+    for (auto &s : saved)
+      if (usable(s.second) && SUCCEEDED(wallpaper->SetWallpaper(s.first.c_str(), s.second.c_str())))
+        restored = true;
+  if (!restored && historyKey)
+    for (int i = 0; i < 16 && !restored; i++) {
+      wchar_t value[MAX_PATH * 4]{};
+      DWORD size = sizeof value - sizeof(wchar_t), type = 0;
+      auto name = L"BackgroundHistoryPath" + std::to_wstring(i);
+      if (!RegQueryValueExW(historyKey, name.c_str(), nullptr, &type, (BYTE *)value, &size) &&
+          type == REG_SZ && *value && !litelyStill(value) && usable(value) &&
+          SUCCEEDED(wallpaper->SetWallpaper(nullptr, value))) {
+        restored = true;
+        everywhere = value;
+      }
+    }
+  if (!restored)
+    return 0;
+  wallpaper->SetPosition(DESKTOP_WALLPAPER_POSITION(
+      GetPrivateProfileIntW(L"restore", L"position", DWPOS_FILL, file.c_str())));
+  if (!everywhere.empty())
+    wallpaperOnAllDesktops(everywhere);
+  return 0;
+}
 void applyPoster(bool changed, const fs::path &path) {
   if (probe || GetEnvironmentVariableW(
                    L"LITELY_TEST_SKIP_PERSONALIZATION", nullptr, 0))
@@ -590,6 +687,8 @@ void applyPoster(bool changed, const fs::path &path) {
   HRESULT hr = wallpaper->GetWallpaper(nullptr, &current);
   bool same = hr == S_OK && current && !_wcsicmp(current, path.c_str());
   CoTaskMemFree(current);
+  if (!same)
+    rememberWallpaper(wallpaper.Get());
   if (changed || !same)
     check(wallpaper->SetWallpaper(nullptr, path.c_str()));
   DESKTOP_WALLPAPER_POSITION style;
@@ -1768,6 +1867,15 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int) {
     if (argc == 8)
       return convertShared(copy, argv[7]);
     return transcodeStart(copy, THREAD_PRIORITY_NORMAL) ? (transcodeStop(copy, false) ? int(copy.error) : 0) : 1;
+  }
+  if (argc == 2 && !wcscmp(argv[1], L"--restore-wallpaper")) {
+    wchar_t base[MAX_PATH];
+    if (!GetEnvironmentVariable(L"LOCALAPPDATA", base, MAX_PATH) || FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)))
+      return 1;
+    folder = fs::path(base) / L"Litely";
+    RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Wallpapers", 0,
+                  KEY_QUERY_VALUE, &historyKey);
+    return restoreWallpaper();
   }
   HANDLE singleton = nullptr;
   if (!probe) {
