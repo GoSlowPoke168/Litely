@@ -79,6 +79,10 @@ Root: HKCU; Subkey: "{#RunKey}"; ValueType: string; ValueName: "Litely"; ValueDa
 [Run]
 Filename: "{app}\Litely.exe"; Description: "Launch Litely"; Flags: nowait postinstall skipifsilent
 
+[UninstallRun]
+; Puts back the wallpaper Litely replaced, before its files and stills are removed.
+Filename: "{app}\Litely.exe"; Parameters: "--restore-wallpaper"; Flags: runhidden waituntilterminated; RunOnceId: "RestoreWallpaper"
+
 [Code]
 // Closing Litely's hidden controller window makes it save its state and exit.
 procedure CloseLitely;
