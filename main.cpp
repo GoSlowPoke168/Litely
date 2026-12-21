@@ -86,6 +86,7 @@ bool mediaStarted = false, applyingPause = false, resumeAfterPause = false;
 std::thread pauseWorker;
 bool inspectQueued = false, probe = false, layoutDirty = true;
 unsigned generation = 0, frames = 0, recoveries = 0;
+ULONGLONG firstFrameAt = 0;
 // Set while a lost GPU device waits for the Recover timer, so window events don't spend the retries at once.
 bool recovering = false;
 double position = 0;
@@ -790,7 +791,7 @@ void draw() {
     presented = true;
     // Catching up to the saved position decodes up to 2 s of frames, whose buffers the driver would hold for seconds.
     trimDevice();
-    recoveries = 0;
+    firstFrameAt = GetTickCount64();
     for (auto &d : displays)
       if (d.visible)
         ShowWindow(d.window, SW_SHOWNOACTIVATE);
@@ -1414,6 +1415,9 @@ void failed(HRESULT h, bool retry = true) {
   CancelWaitableTimer(ticks);
   // A driver update or GPU reset takes the device away; a new one usually works a moment later.
   // While a driver installs, making the new device can fail too, so failures before its first frame are retried.
+  // A minute of playback makes a new loss a fresh incident; a GPU that resets right after each restart gives up after 5.
+  if (presented && GetTickCount64() - firstFrameAt > 60000)
+    recoveries = 0;
   bool lost = h == DXGI_ERROR_DEVICE_REMOVED || h == DXGI_ERROR_DEVICE_RESET ||
               (device && FAILED(device->GetDeviceRemovedReason())) || (recoveries && !presented);
   if (retry && !probe && sourceMissing()) {
