@@ -1168,6 +1168,15 @@ void visibility() {
     resumePlayer();
   status(playingFile != source ? L"Litely - playing (30 fps on battery)" : L"Litely - playing");
 }
+void setCoverPercent(int percent) {
+  percent = clampCoverPercent(percent);
+  if (percent == coverPercent)
+    return;
+  coverPercent = percent;
+  WritePrivateProfileStringW(L"wallpaper", L"coverPercent", std::to_wstring(percent).c_str(),
+                             (folder / L"settings.ini").c_str());
+  visibility();
+}
 void CALLBACK windowEvent(HWINEVENTHOOK, DWORD event, HWND w, LONG object,
                           LONG child, DWORD, DWORD) {
   if (object != OBJID_WINDOW || child != CHILDID_SELF || !w ||

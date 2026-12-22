@@ -92,6 +92,8 @@ int accentMode=0;
 RECT swatchRect(int k);
 COLORREF accentPick=defaultAccent,accentCustom=CLR_INVALID;
 int swatchHot=-1,swatchDown=-1;
+// The cover slider's value while it is dragged; 0 when it isn't.
+int coverDrag=0;
 int swatchAt(POINT at){
   for(int k=0;k<11;k++){
     if(k==8 && accentCustom==CLR_INVALID)continue;
@@ -1502,12 +1504,13 @@ UpdateCard updateCard(int cw,int scrolled){
   return c;
 }
 void layoutSettings(int cw){
-  constexpr int sections[5][2]={{103,104},{105,111},{112,113},{114,0},{115,0}};
+  constexpr int sections[5][3]={{121,103,104},{105,111,0},{112,113,0},{114,0,0},{115,0,0}};
   SettingsLayout l;int y=176;
   for(int s=0;s<5;s++){
     if(s)y+=32;
     l.heading[s]=y;y+=28;
     for(int id:sections[s])if(id){
+      if(id==121){l.top[id]=y;l.tall[id]=96;y+=100;continue;}
       int text=id==113?28:std::max(20,textHeight(choiceDescription(id),14,cw-sideWidth-104));
       l.top[id]=y;l.tall[id]=36+text+14;y+=l.tall[id]+4;
     }
@@ -1835,7 +1838,7 @@ struct KeptRow{HBITMAP bitmap=nullptr;std::wstring key;};
 std::map<int,KeptRow> settingsRowCache;
 void dropSettingsRows(){for(auto &entry:settingsRowCache)if(entry.second.bitmap)DeleteObject(entry.second.bitmap);settingsRowCache.clear();}
 void clipSettings(){
-  for(int id:{103,104,105,111,112,113,114,115,119,120}){
+  for(int id:{121,103,104,105,111,112,113,114,115,119,120}){
     HWND row=GetDlgItem(libraryWindow,id);
     RECT box;GetWindowRect(row,&box);MapWindowPoints(nullptr,libraryWindow,(POINT*)&box,2);
     bool show=settingsPage && box.bottom>px(settingsTop);
@@ -1898,7 +1901,7 @@ void setUiPage(bool settings) {
   ShowWindow(GetDlgItem(libraryWindow, 102), !settings && (!mainOff || sideFull) ? SW_SHOW : SW_HIDE);
   ShowWindow(GetDlgItem(libraryWindow, 109), !settings && (!mainOff || sideFull) ? SW_SHOW : SW_HIDE);
   if(settings)settingsOffset=settingsTarget=0;
-  for (int id : {103, 104, 105, 107, 111, 112, 113, 114, 115, 119, 120})
+  for (int id : {121, 103, 104, 105, 107, 111, 112, 113, 114, 115, 119, 120})
     ShowWindow(GetDlgItem(libraryWindow, id), settings ? SW_SHOW : SW_HIDE);
   SendMessage(GetDlgItem(libraryWindow, 103), BM_SETCHECK,
               maximumSavings ? BST_UNCHECKED : BST_CHECKED, 0);
@@ -1912,7 +1915,7 @@ void setUiPage(bool settings) {
   SendMessage(GetDlgItem(libraryWindow, 113), BM_SETCHECK, accentMode ? BST_CHECKED : BST_UNCHECKED, 0);
   SendMessage(GetDlgItem(libraryWindow, 114), BM_SETCHECK, startsWithWindows() ? BST_CHECKED : BST_UNCHECKED, 0);
   SendMessage(GetDlgItem(libraryWindow, 115), BM_SETCHECK, updates.enabled ? BST_CHECKED : BST_UNCHECKED, 0);
-  for(int id:{103,104,105,106,111,112,113,114,115,119,120})InvalidateRect(GetDlgItem(libraryWindow,id),nullptr,FALSE);
+  for(int id:{121,103,104,105,106,111,112,113,114,115,119,120})InvalidateRect(GetDlgItem(libraryWindow,id),nullptr,FALSE);
   InvalidateRect(libraryWindow, nullptr, FALSE);
   {RECT client;GetClientRect(libraryWindow,&client);SendMessage(libraryWindow,WM_SIZE,SIZE_RESTORED,MAKELPARAM(client.right,client.bottom));}
 }
@@ -2434,10 +2437,67 @@ void toggleSide(){
   animateSide(sideFull?sideLast:dip(client.right)-14,!sideFull);
 }
 // Keep the native button's input, radio grouping and accessibility behavior.
+std::wstring coverTitle(int percent){
+  return percent>=100?L"Pause only when the desktop is fully covered":L"Pause when "+std::to_wstring(percent)+L"% of the desktop is covered";
+}
+// Thumb centres sit 22 dip in from each edge, so at either end the thumb lines up with the title.
+int coverX(int percent,int span){return 22+MulDiv(percent-10,span-44,90);}
+int coverAt(int xDip,int span){
+  return std::clamp(10+10*int(std::lround((xDip-22)*9.0/std::max(1,span-44))),10,100);
+}
+void drawCoverSlider(HDC dc,RECT r,int percent,bool hot,bool pressed,bool focus){
+  fillRect(dc,r,cWindow);
+  if(hot)fillRound(dc,r,cHover,4);
+  int span=r.right-r.left,y=r.top+50,x=r.left+coverX(percent,span);
+  paintText(dc,coverTitle(percent),{r.left+12,r.top+12,r.right-12,r.top+32},14,cText,FW_SEMIBOLD,
+            DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS,nullptr,true);
+  fillRound(dc,{r.left+22,y-2,r.right-22,y+2},cEdge,2);
+  fillRound(dc,{r.left+22,y-2,x,y+2},cAccent,2);
+  for(int step=10;step<=100;step+=10){int t=r.left+coverX(step,span);fillRound(dc,{t-1,y+8,t+1,y+12},cMuted,1);}
+  fillRound(dc,{x-10,y-10,x+10,y+10},pressed?cAccentDown:hot?cAccentHot:cAccent,10);
+  RECT dot{x-10,y-10,x+10,y+10};InflateRect(&dot,pressed?-6:hot?-4:-5,pressed?-6:hot?-4:-5);
+  fillRound(dc,dot,cInk,6);
+  paintText(dc,L"10%",{r.left+12,y+14,r.left+160,y+34},14,cMuted,FW_NORMAL,DT_LEFT|DT_VCENTER|DT_SINGLELINE);
+  paintText(dc,L"Fully covered",{r.right-200,y+14,r.right-12,y+34},14,cMuted,FW_NORMAL,DT_RIGHT|DT_VCENTER|DT_SINGLELINE);
+  if(focus)focusRing(dc,r,4);
+}
+void commitCover(HWND w,int percent){
+  setCoverPercent(percent);
+  SetWindowText(w,coverTitle(coverPercent).c_str());
+  InvalidateRect(w,nullptr,FALSE);
+}
 LRESULT CALLBACK uiButtonProc(HWND w,UINT m,WPARAM a,LPARAM b,UINT_PTR,DWORD_PTR){
   int id=GetDlgCtrlID(w);
   // These controls paint every pixel themselves, so an erase would only flash the old background.
   if(m==WM_ERASEBKGND)return 1;
+  if(id==121){
+    RECT box;GetClientRect(w,&box);
+    int span=dip(box.right),x=dip(GET_X_LPARAM(b)),y=dip(GET_Y_LPARAM(b)+settingsCut[121]);
+    // Mouse and Space never reach the button itself, so the slider never sends a click.
+    switch(m){
+    case WM_GETDLGCODE:return DLGC_WANTARROWS;
+    case WM_KEYDOWN:{
+      int step=a==VK_LEFT || a==VK_DOWN?-10:a==VK_RIGHT || a==VK_UP?10:0;
+      int want=a==VK_HOME?10:a==VK_END?100:step?coverPercent+step:0;
+      if(want)commitCover(w,want);
+      if(want || a==VK_SPACE)return 0;
+      break;
+    }
+    case WM_KEYUP:if(a==VK_SPACE)return 0;break;
+    case WM_LBUTTONDOWN:case WM_LBUTTONDBLCLK:
+      SetFocus(w);
+      SendMessage(GetParent(w),WM_CHANGEUISTATE,MAKEWPARAM(UIS_SET,UISF_HIDEFOCUS),0);
+      if(y>=36 && y<=66){coverDrag=coverAt(x,span);SetCapture(w);InvalidateRect(w,nullptr,FALSE);}
+      return 0;
+    case WM_MOUSEMOVE:
+      if(coverDrag && GetCapture()==w && coverAt(x,span)!=coverDrag){coverDrag=coverAt(x,span);InvalidateRect(w,nullptr,FALSE);}
+      break;
+    case WM_LBUTTONUP:case WM_CAPTURECHANGED:
+      if(coverDrag){int value=coverDrag;coverDrag=0;if(m==WM_LBUTTONUP)ReleaseCapture();commitCover(w,value);}
+      if(m==WM_LBUTTONUP)return 0;
+      break;
+    }
+  }
   if(id==113 && m==WM_LBUTTONUP){
     int k=swatchAt({dip(GET_X_LPARAM(b)),dip(GET_Y_LPARAM(b)+settingsCut[113])});
     if(k>=0 && k<8)accentPick=accentPresets[k];
@@ -2581,7 +2641,7 @@ const wchar_t *choiceDescription(int id){
     text=source.empty()?L"Taken from the wallpaper on your desktop.":L"Taken from the wallpaper on your desktop: "+displayName(source)+L".";
     return text.c_str();
   }
-  if(id==113)return L"";
+  if(id==113 || id==121)return L"";
   if(id==114)return L"Opens Litely in the tray when you sign in, so your wallpaper plays right away.";
   if(id==115)return L"Once a day, Litely asks GitHub for its newest version number. No personal information is sent.";
   if(id==111)return batteryCopyFailed?L"Couldn't make the 30 fps copy of this video.":
@@ -2620,6 +2680,7 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       refreshAccent();
       control(L"BUTTON", L"Add video", BS_OWNERDRAW, 101);
       control(L"BUTTON", L"Set wallpaper", BS_OWNERDRAW, 102);
+      control(L"BUTTON", coverTitle(coverPercent).c_str(), BS_PUSHBUTTON | WS_GROUP, 121);
       control(L"BUTTON", L"Smooth resume", BS_AUTORADIOBUTTON | WS_GROUP, 103);
       control(L"BUTTON", L"Maximum savings", BS_AUTORADIOBUTTON, 104);
       control(L"BUTTON", L"Pause when Energy Saver is on",
@@ -3095,27 +3156,30 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
     }
     case WM_NOTIFY: {
       auto header=reinterpret_cast<NMHDR*>(b);
-      if(header->code!=NM_CUSTOMDRAW || (header->idFrom<111 || header->idFrom>115) && (header->idFrom<103 || header->idFrom>105))break;
+      if(header->code!=NM_CUSTOMDRAW || (header->idFrom<111 || header->idFrom>115) && (header->idFrom<103 || header->idFrom>105) && header->idFrom!=121)break;
       auto &draw=*reinterpret_cast<NMCUSTOMDRAW*>(b);
       if(draw.dwDrawStage!=CDDS_PREPAINT)return CDRF_DODEFAULT;
       RECT bounds;GetClientRect(header->hwndFrom,&bounds);
       int id=(int)header->idFrom,cut=settingsCut[id];
       RECT full{0,0,bounds.right,bounds.bottom+cut};
       wchar_t label[128];GetWindowText(header->hwndFrom,label,128);
+      int shown=coverDrag?coverDrag:coverPercent;
+      if(id==121)wcscpy_s(label,coverTitle(shown).c_str());
       bool checked=SendMessage(header->hwndFrom,BM_GETCHECK,0,0)==BST_CHECKED,hot=hovered(header->hwndFrom);
       bool focus=(draw.uItemState&CDIS_FOCUS) && keyboardCues(header->hwndFrom);
       const wchar_t *description=choiceDescription(id);
       // A finished row is kept and copied while Settings scrolls; anything it shows changing redraws it.
       std::wstring key=std::to_wstring(full.right)+L"|"+std::to_wstring(full.bottom)+L"|"+std::to_wstring(libraryDpi)+L"|"+
                        std::to_wstring(checked)+std::to_wstring(hot)+std::to_wstring(focus)+L"|"+std::to_wstring(cAccent)+L"|"+
-                       std::to_wstring(accentMode)+L"|"+std::to_wstring(accentPick)+L"|"+std::to_wstring(accentCustom)+L"|"+(id==113?std::to_wstring(swatchHot)+L","+std::to_wstring(swatchDown):L"")+L"|"+label+L"|"+description;
+                       std::to_wstring(accentMode)+L"|"+std::to_wstring(accentPick)+L"|"+std::to_wstring(accentCustom)+L"|"+(id==113?std::to_wstring(swatchHot)+L","+std::to_wstring(swatchDown):id==121?std::to_wstring(coverDrag):L"")+L"|"+label+L"|"+description;
       auto &kept=settingsRowCache[id];
       HDC dc=CreateCompatibleDC(draw.hdc);
       if(!kept.bitmap || kept.key!=key){
         if(kept.bitmap)DeleteObject(kept.bitmap);
         kept={CreateCompatibleBitmap(draw.hdc,full.right,full.bottom),key};
         auto old=SelectObject(dc,kept.bitmap);
-        drawChoice(dc,units(full),label,description,checked,id==105 || id==111 || id==114 || id==115,true,hot,focus,cWindow);
+        if(id==121)drawCoverSlider(dc,units(full),shown,hot,coverDrag!=0,focus);
+        else drawChoice(dc,units(full),label,description,checked,id==105 || id==111 || id==114 || id==115,true,hot,focus,cWindow);
         if(id==113)drawSwatches(dc,units(full));
         SelectObject(dc,old);
       }
