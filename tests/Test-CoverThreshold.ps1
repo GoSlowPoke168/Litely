@@ -16,6 +16,7 @@ public static class CoverTest {
   static string Cls(IntPtr h){ var s=new StringBuilder(64); GetClassName(h,s,64); return s.ToString(); }
   public static int Surfaces(){ int n=0; EnumProc c=(h,l)=>{ if(Cls(h)=="LitelySurface")n++; return true; };
     EnumWindows((h,l)=>{ if(Cls(h)=="LitelySurface")n++; EnumChildWindows(h,c,IntPtr.Zero); return true; }, IntPtr.Zero); return n; }
+  public static void Post(uint m, int a){ PostMessage(FindWindow("LitelyController",null),m,(IntPtr)a,IntPtr.Zero); }
   public static void Close(){ PostMessage(FindWindow("LitelyController",null),0x10,IntPtr.Zero,IntPtr.Zero); }
   public static string Status(){ var h=FindWindow("LitelyController",null); if(h==IntPtr.Zero)return "(none)"; var s=new StringBuilder(256); GetWindowText(h,s,256); return s.ToString(); }
 }
@@ -25,7 +26,8 @@ $clip = (Get-Item -LiteralPath $Clip).FullName
 $data = Join-Path ([IO.Path]::GetTempPath()) ('LitelyCover-' + [Guid]::NewGuid())
 $results = @()
 function Check($name, $ok, $detail) { $script:results += [pscustomobject]@{ test = $name; pass = [bool]$ok; detail = "$detail" } }
-function Pump($seconds) { $end = (Get-Date).AddSeconds($seconds); while ((Get-Date) -lt $end) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 } }
+$stopped = $false
+function Pump($seconds) { $end = (Get-Date).AddSeconds($seconds); while ((Get-Date) -lt $end) { [Windows.Forms.Application]::DoEvents(); if ([CoverTest]::Status() -like '*stopped*') { $script:stopped = $true }; Start-Sleep -Milliseconds 20 } }
 function Wait-Status($want, $seconds) { $end = (Get-Date).AddSeconds($seconds); while ((Get-Date) -lt $end) { if ([CoverTest]::Status() -eq $want) { return $true }; Pump 0.1 }; $false }
 function Still { Get-ChildItem (Join-Path $data 'Litely') -Filter 'wallpaper-*.bmp' | ? { $_.Name -notlike '*.preview.bmp' } | Select-Object -First 1 }
 function Start-Copy($ini, $extra = @{}) {
@@ -74,6 +76,38 @@ try {
     } else { Uncover }
     Stop-Copy $p
   }
+  # Closing the player with a strip of desktop showing fades onto the new still instead of cutting to an older one.
+  foreach ($case in @(@{ name = 'Maximum savings'; ini = "coverPercent=80`r`nmaximumSavings=1"; env = @{}; during = 4.5; after = 5 },
+                      @{ name = 'Smooth resume release'; ini = 'coverPercent=80'; env = @{ LITELY_TEST_RELEASE_SECONDS = '4' }; during = 8; after = 5 })) {
+    $p = Start-Copy $case.ini $case.env
+    $before = (Still).LastWriteTime
+    $form.Show(); $form.Activate(); Pump $case.during
+    Check "$($case.name): player still fading in after the new still" ([CoverTest]::Surfaces() -ge 1) "surfaces $([CoverTest]::Surfaces()) at $($case.during) s"
+    Pump $case.after
+    Check "$($case.name): player closed after the fade" ([CoverTest]::Surfaces() -eq 0) "surfaces $([CoverTest]::Surfaces())"
+    Check "$($case.name): still refreshed" ((Still).LastWriteTime -gt $before) "$before -> $((Still).LastWriteTime)"
+    Check "$($case.name): status" ([CoverTest]::Status() -eq 'Litely - desktop covered') ([CoverTest]::Status())
+    Uncover
+    Check "$($case.name): plays when uncovered" (Wait-Status 'Litely - playing' 4) ([CoverTest]::Status())
+    Stop-Copy $p
+  }
+  $p = Start-Copy "coverPercent=80`r`nmaximumSavings=1"
+  $form.Show(); $form.Activate(); Pump 4.5
+  Uncover
+  $resumed = Wait-Status 'Litely - playing' 4
+  Check 'uncovered mid-fade: plays' ($resumed -and [CoverTest]::Surfaces() -ge 1) "$([CoverTest]::Status()), surfaces $([CoverTest]::Surfaces())"
+  Pump 5
+  Check 'uncovered mid-fade: keeps playing' ([CoverTest]::Status() -eq 'Litely - playing' -and [CoverTest]::Surfaces() -ge 1) "$([CoverTest]::Status()), surfaces $([CoverTest]::Surfaces())"
+  Stop-Copy $p
+  # A locked screen shows nothing, so the player closes at once instead of fading.
+  $p = Start-Copy 'coverPercent=80'
+  $form.Show(); $form.Activate(); Pump 4
+  [CoverTest]::Post(0x2B1, 7); Pump 2
+  Check 'locked with a strip showing: closes at once' ([CoverTest]::Surfaces() -eq 0) "surfaces $([CoverTest]::Surfaces())"
+  [CoverTest]::Post(0x2B1, 8); Uncover
+  Check 'unlocked: plays' (Wait-Status 'Litely - playing' 4) ([CoverTest]::Status())
+  Stop-Copy $p
+  Check 'no playback error during the run' (-not $stopped) ''
 } finally {
   if ($form) { $form.Close() }
   $shell.UndoMinimizeALL()
