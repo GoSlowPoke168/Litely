@@ -1157,6 +1157,7 @@ void visibility() {
   KillTimer(controller, Unload);
   KillTimer(controller, Release);
   if (pauseFading) {
+    parked = ready;
     stopFade();
     closeAfterStill = false;
   }
@@ -1568,6 +1569,8 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         fadeWaitStart = GetTickCount64();
         explorerReadyAt = 0;
         SetTimer(w, FadeWait, 30, nullptr);
+        // Window changes during the apply were skipped; an uncovered desktop stops the fade at once.
+        visibility();
       } else
         finishCovered();
       check(static_cast<HRESULT>(a));
@@ -1872,8 +1875,11 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         pauseFading = false;
         if (paused)
           finishPause();
-        else
+        else {
+          // The fade only starts for a player that is closing, even if its reason ended meanwhile.
+          closeAfterStill = true;
           finishCovered();
+        }
       }
       if (a == Release) {
         KillTimer(w, Release);
