@@ -1504,7 +1504,7 @@ UpdateCard updateCard(int cw,int scrolled){
   return c;
 }
 void layoutSettings(int cw){
-  constexpr int sections[5][3]={{121,103,104},{105,111,0},{112,113,0},{114,0,0},{115,0,0}};
+  constexpr int sections[5][3]={{103,104,121},{105,111,0},{112,113,0},{114,0,0},{115,0,0}};
   SettingsLayout l;int y=176;
   for(int s=0;s<5;s++){
     if(s)y+=32;
@@ -2680,9 +2680,9 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       refreshAccent();
       control(L"BUTTON", L"Add video", BS_OWNERDRAW, 101);
       control(L"BUTTON", L"Set wallpaper", BS_OWNERDRAW, 102);
-      control(L"BUTTON", coverTitle(coverPercent).c_str(), BS_PUSHBUTTON | WS_GROUP, 121);
       control(L"BUTTON", L"Smooth resume", BS_AUTORADIOBUTTON | WS_GROUP, 103);
       control(L"BUTTON", L"Maximum savings", BS_AUTORADIOBUTTON, 104);
+      control(L"BUTTON", coverTitle(coverPercent).c_str(), BS_PUSHBUTTON | WS_GROUP, 121);
       control(L"BUTTON", L"Pause when Energy Saver is on",
               BS_AUTOCHECKBOX | WS_GROUP, 105);
       control(L"BUTTON", L"30 fps on battery", BS_AUTOCHECKBOX, 111);
