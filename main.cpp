@@ -931,6 +931,15 @@ void finishPause() {
   saveState();
   status(L"Litely - paused");
 }
+void visibility();
+void finishCovered() {
+  parkPlayer();
+  saveState();
+  visibility();
+}
+bool desktopShowing() {
+  return !locked && !screenOff && std::any_of(displays.begin(), displays.end(), [](const Display &d) { return d.visible; });
+}
 void startClock();
 void freeze(bool manual = true) {
   if (applyingPause)return;
@@ -1147,6 +1156,10 @@ void visibility() {
   }
   KillTimer(controller, Unload);
   KillTimer(controller, Release);
+  if (pauseFading) {
+    stopFade();
+    closeAfterStill = false;
+  }
   bool resume = covered || parked;
   covered = false;
   if (!playerOpen())
@@ -1539,11 +1552,15 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         SetTimer(w, FadeWait, 30, nullptr);
       } else if (paused)
         finishPause();
-      else {
-        parkPlayer();
-        saveState();
-        visibility();
-      }
+      else if ((closeAfterStill || maximumSavings || batteryOverride || locked || screenOff) &&
+               presented && desktopShowing()) {
+        // Part of the desktop still shows, so the player fades onto the new still like a manual pause.
+        pauseFading = true;
+        fadeWaitStart = GetTickCount64();
+        explorerReadyAt = 0;
+        SetTimer(w, FadeWait, 30, nullptr);
+      } else
+        finishCovered();
       check(static_cast<HRESULT>(a));
       if (resumeAfterPause) {
         resumeAfterPause = false;
@@ -1844,7 +1861,10 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
       if (a == FadeDone) {
         KillTimer(w, FadeDone);
         pauseFading = false;
-        finishPause();
+        if (paused)
+          finishPause();
+        else
+          finishCovered();
       }
       if (a == Release) {
         KillTimer(w, Release);
