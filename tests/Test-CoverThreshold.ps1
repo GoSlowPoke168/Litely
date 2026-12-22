@@ -1,0 +1,85 @@
+# Pause threshold: a window covering 92% of the desktop pauses Litely at 90% and below, not at "Fully covered".
+# Uses a test copy (LOCALAPPDATA redirected, Windows wallpaper untouched). Stops a running Litely; minimizes windows and restores them.
+param([string]$Clip = (Join-Path $PSScriptRoot '..\build\wallpapers\hoshimi-miyabi-1080p.mp4'))
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type @"
+using System;using System.Runtime.InteropServices;using System.Text;
+public static class CoverTest {
+  delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr p, EnumProc f, IntPtr l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  static string Cls(IntPtr h){ var s=new StringBuilder(64); GetClassName(h,s,64); return s.ToString(); }
+  public static int Surfaces(){ int n=0; EnumProc c=(h,l)=>{ if(Cls(h)=="LitelySurface")n++; return true; };
+    EnumWindows((h,l)=>{ if(Cls(h)=="LitelySurface")n++; EnumChildWindows(h,c,IntPtr.Zero); return true; }, IntPtr.Zero); return n; }
+  public static void Close(){ PostMessage(FindWindow("LitelyController",null),0x10,IntPtr.Zero,IntPtr.Zero); }
+  public static string Status(){ var h=FindWindow("LitelyController",null); if(h==IntPtr.Zero)return "(none)"; var s=new StringBuilder(256); GetWindowText(h,s,256); return s.ToString(); }
+}
+"@
+$exe = Join-Path $PSScriptRoot '..\build\Litely.exe'
+$clip = (Get-Item -LiteralPath $Clip).FullName
+$data = Join-Path ([IO.Path]::GetTempPath()) ('LitelyCover-' + [Guid]::NewGuid())
+$results = @()
+function Check($name, $ok, $detail) { $script:results += [pscustomobject]@{ test = $name; pass = [bool]$ok; detail = "$detail" } }
+function Pump($seconds) { $end = (Get-Date).AddSeconds($seconds); while ((Get-Date) -lt $end) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 } }
+function Wait-Status($want, $seconds) { $end = (Get-Date).AddSeconds($seconds); while ((Get-Date) -lt $end) { if ([CoverTest]::Status() -eq $want) { return $true }; Pump 0.1 }; $false }
+function Still { Get-ChildItem (Join-Path $data 'Litely') -Filter 'wallpaper-*.bmp' | ? { $_.Name -notlike '*.preview.bmp' } | Select-Object -First 1 }
+function Start-Copy($ini, $extra = @{}) {
+  Remove-Item $data -Recurse -Force -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory (Join-Path $data 'Litely') | Out-Null
+  Set-Content (Join-Path $data 'Litely\settings.ini') "[wallpaper]`r`nfile=$clip`r`npaused=0`r`ntime=0`r`n$ini" -Encoding Unicode
+  $start = [Diagnostics.ProcessStartInfo]::new($exe, '--startup')
+  $start.UseShellExecute = $false
+  $start.Environment['LOCALAPPDATA'] = $data
+  $start.Environment['LITELY_TEST_SKIP_PERSONALIZATION'] = '1'
+  foreach ($k in $extra.Keys) { $start.Environment[$k] = $extra[$k] }
+  $p = [Diagnostics.Process]::Start($start)
+  if (-not (Wait-Status 'Litely - playing' 20)) { throw "Test copy never started playing: $([CoverTest]::Status())" }
+  Pump 2
+  $p
+}
+function Stop-Copy($p) { [CoverTest]::Close(); if (-not $p.WaitForExit(10000)) { Check 'test copy exits on close' $false "pid $($p.Id)"; $p.Kill(); $p.WaitForExit() | Out-Null } }
+if (Get-Process Litely -ErrorAction SilentlyContinue) { throw 'Exit the running Litely before this test.' }
+$shell = New-Object -ComObject Shell.Application
+$form = $null
+try {
+  $shell.MinimizeAll(); Start-Sleep 2
+  $area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  $form = New-Object Windows.Forms.Form
+  $form.FormBorderStyle = 'None'; $form.StartPosition = 'Manual'; $form.ShowInTaskbar = $false; $form.BackColor = 'DimGray'
+  $form.Text = 'Litely cover threshold test'
+  $form.SetBounds($area.Left, $area.Top, [int]($area.Width * 0.92), $area.Height)
+  function Cover { $form.Show(); $form.Activate(); Pump 4 }
+  function Uncover { $form.Hide(); Pump 0.5 }
+  foreach ($case in @(@{ ini = ''; want = 'Litely - playing'; name = 'no setting' },
+                      @{ ini = 'coverPercent=100'; want = 'Litely - playing'; name = '100' },
+                      @{ ini = 'coverPercent=90'; want = 'Litely - desktop covered'; name = '90' },
+                      @{ ini = 'coverPercent=95'; want = 'Litely - playing'; name = '95 rounds to 100' },
+                      @{ ini = 'coverPercent=5'; want = 'Litely - desktop covered'; name = '5 clamps to 10' },
+                      @{ ini = 'coverPercent=80'; want = 'Litely - desktop covered'; name = '80' })) {
+    $p = Start-Copy $case.ini
+    $before = (Still).LastWriteTime
+    Cover
+    $status = [CoverTest]::Status()
+    Check "92% covered, $($case.name)" ($status -eq $case.want) $status
+    if ($case.name -eq '80') {
+      Check '80: video window kept on the partly visible screen' ([CoverTest]::Surfaces() -ge 1) "surfaces $([CoverTest]::Surfaces())"
+      Check '80: no new still on cover' ((Still).LastWriteTime -eq $before) "$before -> $((Still).LastWriteTime)"
+      Uncover
+      Check '80: plays again when uncovered' (Wait-Status 'Litely - playing' 3) ([CoverTest]::Status())
+    } else { Uncover }
+    Stop-Copy $p
+  }
+} finally {
+  if ($form) { $form.Close() }
+  $shell.UndoMinimizeALL()
+  Get-Process Litely -ErrorAction SilentlyContinue | ? { $_.Path -eq (Get-Item $exe).FullName } | Stop-Process -Force
+  Remove-Item $data -Recurse -Force -ErrorAction SilentlyContinue
+  $results | Format-Table -AutoSize | Out-String -Width 220
+  "passed $(@($results | ? pass).Count) of $($results.Count)"
+}
+if (@($results | ? { -not $_.pass }).Count) { exit 1 }

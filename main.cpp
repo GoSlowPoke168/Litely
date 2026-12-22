@@ -65,6 +65,9 @@ bool locked = false, screenOff = false, paused = false, covered = false,
      ready = false, freezePending = false;
 constexpr UINT SmoothResume = 4, MaximumSavings = 5;
 bool maximumSavings = false, batteryRule = false, batteryOverride = false;
+// Share of a screen windows must cover before it stops counting as visible; 100 means every pixel.
+int coverPercent = 100;
+int clampCoverPercent(int raw) { return std::clamp((raw + 5) / 10 * 10, 10, 100); }
 // Energy Saver from Windows 11 24H2's own setting: 1 on, 0 off, -1 not reported (older Windows).
 // Turned on while plugged in, it reports standard savings, and the older battery saver flag stays off.
 int energySaver = -1;
@@ -103,7 +106,7 @@ double frameRate = 60;
 struct Display {
   RECT rect, work;
   HWND window{};
-  bool visible = true;
+  bool visible = true, playing = true;
   ComPtr<IDCompositionTarget> target;
   ComPtr<IDCompositionVisual> visual;
 };
@@ -1064,6 +1067,18 @@ void resumePlayer() {
   parked = false;
 }
 bool testVisible = GetEnvironmentVariableW(L"LITELY_TEST_VISIBLE", nullptr, 0) != 0;
+double uncoveredShare(HRGN region, const RECT &area) {
+  DWORD size = GetRegionData(region, 0, nullptr);
+  std::vector<BYTE> data(size);
+  if (!size || !GetRegionData(region, size, reinterpret_cast<RGNDATA *>(data.data())))
+    return 1;
+  auto &header = *reinterpret_cast<RGNDATA *>(data.data());
+  auto rects = reinterpret_cast<const RECT *>(header.Buffer);
+  double open = 0, whole = double(area.right - area.left) * (area.bottom - area.top);
+  for (DWORD i = 0; i < header.rdh.nCount; i++)
+    open += double(rects[i].right - rects[i].left) * (rects[i].bottom - rects[i].top);
+  return whole > 0 ? open / whole : 1;
+}
 void visibility() {
   if (probe)
     return;
@@ -1107,9 +1122,11 @@ void visibility() {
     bool wasVisible = d.visible;
     d.visible = !locked && !screenOff &&
                 (!c.region || GetRgnBox(c.region, &box) != NULLREGION);
+    d.playing = d.visible && (coverPercent == 100 || !c.region ||
+                              uncoveredShare(c.region, d.work) > (100 - coverPercent) / 100.0);
     if (c.region)
       DeleteObject(c.region);
-    any |= d.visible;
+    any |= d.playing;
     if (d.window && presented && wasVisible != d.visible &&
         (displays.size() > 1 || d.visible))
       ShowWindow(d.window, d.visible ? SW_SHOWNOACTIVATE : SW_HIDE);
@@ -1963,6 +1980,10 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int) {
                                           file.c_str()) != 0;
       maximumSavings = GetPrivateProfileIntW(L"wallpaper", L"maximumSavings", 0,
                                              file.c_str()) != 0;
+      wchar_t cover[16], *end;
+      GetPrivateProfileString(L"wallpaper", L"coverPercent", L"", cover, 16, file.c_str());
+      long coverRaw = wcstol(cover, &end, 10);
+      coverPercent = end != cover && !*end ? clampCoverPercent(int(std::clamp(coverRaw, -1000L, 1000L))) : 100;
       position = _wtof(time);
       source = opened ? fs::path(argv[1]) : fs::path(path);
       paused = !opened &&
