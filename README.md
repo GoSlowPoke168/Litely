@@ -133,7 +133,7 @@ From then on Litely starts with Windows and sits in the system tray. Prefer no i
 ## Good to know
 
 - **Lowest memory** is chosen when you add a video. The converted copy is up to about three times larger than the original and very slightly softer in fine grain. Your original file is kept.
-- **Pausing** frees the player and its video memory. When windows cover the desktop, **Smooth resume** (default) keeps the player ready for 5 minutes so the video restarts instantly, and **Maximum savings** frees it at once. Switch in **Settings** or the tray menu.
+- **Pausing** frees the player and its video memory. When windows cover the desktop, **Smooth resume** (default) keeps the player ready for 5 minutes so the video restarts instantly, and **Maximum savings** frees it at once. Switch in **Settings** or the tray menu. **Pause when covered** in Settings sets how much of the desktop windows must cover first, from 10% to fully covered (default).
 - **"Without this window"** under the Library's usage readings estimates what the wallpaper uses once the Library is closed. Litely's RAM figures match Task Manager's Memory column.
 - **Only opaque windows count as covering the desktop.** Translucent windows leave the animation running.
 - **Your Windows wallpaper** is set to a still from the video on every virtual desktop, so switching desktops is instant. These stills stay out of Windows' Recent images.

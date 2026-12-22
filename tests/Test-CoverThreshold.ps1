@@ -17,10 +17,25 @@ public static class CoverTest {
   public static int Surfaces(){ int n=0; EnumProc c=(h,l)=>{ if(Cls(h)=="LitelySurface")n++; return true; };
     EnumWindows((h,l)=>{ if(Cls(h)=="LitelySurface")n++; EnumChildWindows(h,c,IntPtr.Zero); return true; }, IntPtr.Zero); return n; }
   public static void Post(uint m, int a){ PostMessage(FindWindow("LitelyController",null),m,(IntPtr)a,IntPtr.Zero); }
+  [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr h, int id);
+  [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
+  [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
+  [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f);
+  public static IntPtr Slider(){ var h=FindWindow("LitelyLibrary",null); return h==IntPtr.Zero?IntPtr.Zero:GetDlgItem(h,121); }
+  public static void MoveLibrary(int x, int y){ SetWindowPos(FindWindow("LitelyLibrary",null),IntPtr.Zero,x,y,0,0,0x15); }
+  public static void Key(IntPtr h, int vk){ PostMessage(h,0x100,(IntPtr)vk,IntPtr.Zero); PostMessage(h,0x101,(IntPtr)vk,IntPtr.Zero); }
+  // Clicks the slider's track at a stop, using the card's layout: thumb centres 22 dip in from each edge, track 50 dip down.
+  public static void ClickStop(IntPtr h, int percent){ RECT r; GetClientRect(h,out r); int dpi=(int)GetDpiForWindow(h); int w=r.R*96/dpi;
+    int x=(22+(percent-10)*(w-44)/90)*dpi/96, y=50*dpi/96; var lp=(IntPtr)((y<<16)|(x&0xFFFF));
+    PostMessage(h,0x201,(IntPtr)1,lp); PostMessage(h,0x202,IntPtr.Zero,lp); }
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
   public static void Close(){ PostMessage(FindWindow("LitelyController",null),0x10,IntPtr.Zero,IntPtr.Zero); }
   public static string Status(){ var h=FindWindow("LitelyController",null); if(h==IntPtr.Zero)return "(none)"; var s=new StringBuilder(256); GetWindowText(h,s,256); return s.ToString(); }
 }
 "@
+# Per-monitor aware, so window sizes and posted click positions are real pixels.
+[void][CoverTest]::SetProcessDpiAwarenessContext([IntPtr](-4))
 $exe = Join-Path $PSScriptRoot '..\build\Litely.exe'
 $clip = (Get-Item -LiteralPath $Clip).FullName
 $data = Join-Path ([IO.Path]::GetTempPath()) ('LitelyCover-' + [Guid]::NewGuid())
@@ -44,6 +59,7 @@ function Start-Copy($ini, $extra = @{}) {
   Pump 2
   $p
 }
+function Ini($key) { $line = Get-Content (Join-Path $data 'Litely\settings.ini') | ? { $_ -match "^$key=" }; "$line" -replace "^$key=", '' }
 function Stop-Copy($p) { [CoverTest]::Close(); if (-not $p.WaitForExit(10000)) { Check 'test copy exits on close' $false "pid $($p.Id)"; $p.Kill(); $p.WaitForExit() | Out-Null } }
 if (Get-Process Litely -ErrorAction SilentlyContinue) { throw 'Exit the running Litely before this test.' }
 $shell = New-Object -ComObject Shell.Application
@@ -106,6 +122,28 @@ try {
   Check 'locked with a strip showing: closes at once' ([CoverTest]::Surfaces() -eq 0) "surfaces $([CoverTest]::Surfaces())"
   [CoverTest]::Post(0x2B1, 8); Uncover
   Check 'unlocked: plays' (Wait-Status 'Litely - playing' 4) ([CoverTest]::Status())
+  Stop-Copy $p
+  # The Settings slider: keys and a click save the threshold and re-check coverage at once.
+  $p = Start-Copy ''
+  $form.Show(); $form.Activate(); Pump 3
+  [CoverTest]::Post(0x111, 11); Pump 3
+  [CoverTest]::MoveLibrary($area.Left, $area.Top); Pump 1
+  $slider = [CoverTest]::Slider()
+  Check 'slider exists' ($slider -ne [IntPtr]::Zero) ''
+  if ($slider -ne [IntPtr]::Zero) {
+    [CoverTest]::Key($slider, 0x25); [CoverTest]::Key($slider, 0x25); Pump 0.5
+    Check 'Left twice saves 80' ((Ini 'coverPercent') -eq '80') (Ini 'coverPercent')
+    Check 'Left twice pauses the 92% covered desktop' (Wait-Status 'Litely - desktop covered' 3) ([CoverTest]::Status())
+    [CoverTest]::Key($slider, 0x23); Pump 0.5
+    Check 'End saves 100' ((Ini 'coverPercent') -eq '100') (Ini 'coverPercent')
+    Check 'End resumes' (Wait-Status 'Litely - playing' 3) ([CoverTest]::Status())
+    [CoverTest]::Key($slider, 0x24); Pump 0.5
+    Check 'Home saves 10' ((Ini 'coverPercent') -eq '10') (Ini 'coverPercent')
+    [CoverTest]::ClickStop($slider, 50); Pump 0.5
+    Check 'clicking the middle stop saves 50' ((Ini 'coverPercent') -eq '50') (Ini 'coverPercent')
+    [CoverTest]::Key($slider, 0x20); Pump 0.5
+    Check 'Space changes nothing' ((Ini 'coverPercent') -eq '50') (Ini 'coverPercent')
+  }
   Stop-Copy $p
   Check 'no playback error during the run' (-not $stopped) ''
 } finally {
