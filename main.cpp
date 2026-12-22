@@ -891,6 +891,8 @@ void parkPlayer() {
 // Windows shows its own re-encoded copy of a new still a few hundred ms after SetWallpaper; until then the previous still shows.
 FILETIME posterAskedAt{};
 ULONGLONG fadeWaitStart = 0, explorerReadyAt = 0;
+// Tests that leave Windows' wallpaper alone have no Explorer copy to wait for.
+const bool skipPersonalization = GetEnvironmentVariableW(L"LITELY_TEST_SKIP_PERSONALIZATION", nullptr, 0) != 0;
 bool explorerHasStill() {
   wchar_t path[MAX_PATH];
   WIN32_FILE_ATTRIBUTE_DATA data;
@@ -1861,10 +1863,10 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
       }
       if (a == FadeWait) {
         ULONGLONG now = GetTickCount64();
-        if (!explorerReadyAt && (explorerHasStill() || now - fadeWaitStart > 1500))
+        if (!explorerReadyAt && (skipPersonalization || explorerHasStill() || now - fadeWaitStart > 1500))
           explorerReadyAt = now;
         // Explorer paints its copy up to about 2 s after writing it; fading sooner reveals the previous still.
-        if (explorerReadyAt && now - explorerReadyAt >= 2000) {
+        if (explorerReadyAt && (skipPersonalization || now - explorerReadyAt >= 2000)) {
           KillTimer(w, FadeWait);
           setFade(true);
           SetTimer(w, FadeDone, 1050, nullptr);

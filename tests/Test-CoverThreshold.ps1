@@ -43,7 +43,8 @@ $results = @()
 function Check($name, $ok, $detail) { $script:results += [pscustomobject]@{ test = $name; pass = [bool]$ok; detail = "$detail" } }
 $stopped = $false
 function Pump($seconds) { $end = (Get-Date).AddSeconds($seconds); while ((Get-Date) -lt $end) { [Windows.Forms.Application]::DoEvents(); if ([CoverTest]::Status() -like '*stopped*') { $script:stopped = $true }; Start-Sleep -Milliseconds 20 } }
-function Wait-Status($want, $seconds) { $end = (Get-Date).AddSeconds($seconds); while ((Get-Date) -lt $end) { if ([CoverTest]::Status() -eq $want) { return $true }; Pump 0.1 }; $false }
+function Wait-Until([scriptblock]$ok, $seconds) { $end = (Get-Date).AddSeconds($seconds); while ((Get-Date) -lt $end) { if (& $ok) { return $true }; Pump 0.02 }; [bool](& $ok) }
+function Wait-Status($want, $seconds) { Wait-Until { [CoverTest]::Status() -eq $want } $seconds }
 function Still { Get-ChildItem (Join-Path $data 'Litely') -Filter 'wallpaper-*.bmp' | ? { $_.Name -notlike '*.preview.bmp' } | Select-Object -First 1 }
 function Start-Copy($ini, $extra = @{}) {
   Remove-Item $data -Recurse -Force -ErrorAction SilentlyContinue
@@ -56,95 +57,105 @@ function Start-Copy($ini, $extra = @{}) {
   foreach ($k in $extra.Keys) { $start.Environment[$k] = $extra[$k] }
   $p = [Diagnostics.Process]::Start($start)
   if (-not (Wait-Status 'Litely - playing' 20)) { throw "Test copy never started playing: $([CoverTest]::Status())" }
-  Pump 2
+  if (-not (Wait-Until { Still } 5)) { throw 'Test copy wrote no still' }
   $p
 }
 function Ini($key) { $line = Get-Content (Join-Path $data 'Litely\settings.ini') | ? { $_ -match "^$key=" }; "$line" -replace "^$key=", '' }
 function Stop-Copy($p) { [CoverTest]::Close(); if (-not $p.WaitForExit(10000)) { Check 'test copy exits on close' $false "pid $($p.Id)"; $p.Kill(); $p.WaitForExit() | Out-Null } }
+# Waits for a new still, then for the player to close; a fade takes about 1 s between the two, a cut almost none.
+function Watch-Close($before, $seconds) {
+  $refreshed = Wait-Until { (Still).LastWriteTime -gt $before } $seconds
+  $at = Get-Date
+  $closed = Wait-Until { [CoverTest]::Surfaces() -eq 0 } 4
+  @{ refreshed = $refreshed; closed = $closed; gap = ((Get-Date) - $at).TotalSeconds }
+}
 if (Get-Process Litely -ErrorAction SilentlyContinue) { throw 'Exit the running Litely before this test.' }
 $shell = New-Object -ComObject Shell.Application
 $form = $null
 try {
-  $shell.MinimizeAll(); Start-Sleep 2
+  $shell.MinimizeAll(); Start-Sleep 1
   $area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
   $form = New-Object Windows.Forms.Form
   $form.FormBorderStyle = 'None'; $form.StartPosition = 'Manual'; $form.ShowInTaskbar = $false; $form.BackColor = 'DimGray'
   $form.Text = 'Litely cover threshold test'
   $form.SetBounds($area.Left, $area.Top, [int]($area.Width * 0.92), $area.Height)
-  function Cover { $form.Show(); $form.Activate(); Pump 4 }
-  function Uncover { $form.Hide(); Pump 0.5 }
-  foreach ($case in @(@{ ini = ''; want = 'Litely - playing'; name = 'no setting' },
-                      @{ ini = 'coverPercent=100'; want = 'Litely - playing'; name = '100' },
+  function Cover { $form.Show(); $form.Activate() }
+  function Uncover { $form.Hide() }
+  # A playing copy is given 1.5 s to (wrongly) pause; a pausing one is waited for.
+  function Check-Cover($name, $want) {
+    Cover
+    $ok = if ($want -eq 'Litely - playing') { Pump 1.5; [CoverTest]::Status() -eq $want } else { Wait-Status $want 3 }
+    Check "92% covered, $name" $ok ([CoverTest]::Status())
+  }
+  foreach ($case in @(@{ ini = 'coverPercent=100'; want = 'Litely - playing'; name = '100' },
                       @{ ini = 'coverPercent=90'; want = 'Litely - desktop covered'; name = '90' },
                       @{ ini = 'coverPercent=95'; want = 'Litely - playing'; name = '95 rounds to 100' },
-                      @{ ini = 'coverPercent=5'; want = 'Litely - desktop covered'; name = '5 clamps to 10' },
-                      @{ ini = 'coverPercent=80'; want = 'Litely - desktop covered'; name = '80' })) {
+                      @{ ini = 'coverPercent=5'; want = 'Litely - desktop covered'; name = '5 clamps to 10' })) {
     $p = Start-Copy $case.ini
-    $before = (Still).LastWriteTime
-    Cover
-    $status = [CoverTest]::Status()
-    Check "92% covered, $($case.name)" ($status -eq $case.want) $status
-    if ($case.name -eq '80') {
-      Check '80: video window kept on the partly visible screen' ([CoverTest]::Surfaces() -ge 1) "surfaces $([CoverTest]::Surfaces())"
-      Check '80: no new still on cover' ((Still).LastWriteTime -eq $before) "$before -> $((Still).LastWriteTime)"
-      Uncover
-      Check '80: plays again when uncovered' (Wait-Status 'Litely - playing' 3) ([CoverTest]::Status())
-    } else { Uncover }
-    Stop-Copy $p
+    Check-Cover $case.name $case.want
+    Uncover; Stop-Copy $p
   }
-  # Closing the player with a strip of desktop showing fades onto the new still instead of cutting to an older one.
-  foreach ($case in @(@{ name = 'Maximum savings'; ini = "coverPercent=80`r`nmaximumSavings=1"; env = @{}; during = 4.5; after = 5 },
-                      @{ name = 'Smooth resume release'; ini = 'coverPercent=80'; env = @{ LITELY_TEST_RELEASE_SECONDS = '4' }; during = 8; after = 5 })) {
+  # 80%: parked player kept on screen, no new still on cover; then a lock closes it with no fade.
+  $p = Start-Copy 'coverPercent=80'
+  $before = (Still).LastWriteTime
+  Check-Cover '80' 'Litely - desktop covered'
+  Pump 2.6
+  Check '80: video window kept on the partly visible screen' ([CoverTest]::Surfaces() -ge 1) "surfaces $([CoverTest]::Surfaces())"
+  Check '80: no new still on cover' ((Still).LastWriteTime -eq $before) "$before -> $((Still).LastWriteTime)"
+  [CoverTest]::Post(0x2B1, 7)
+  $c = Watch-Close $before 4
+  Check 'locked with a strip showing: closes at once' ($c.refreshed -and $c.closed -and $c.gap -lt 0.4) ("refreshed {0}, closed {1} after {2:N2} s" -f $c.refreshed, $c.closed, $c.gap)
+  [CoverTest]::Post(0x2B1, 8); Uncover
+  Check '80: plays when unlocked and uncovered' (Wait-Status 'Litely - playing' 4) ([CoverTest]::Status())
+  Stop-Copy $p
+  # Closing the player with a strip of desktop showing fades onto the new still instead of cutting.
+  foreach ($case in @(@{ name = 'Maximum savings'; ini = "coverPercent=80`r`nmaximumSavings=1"; env = @{} },
+                      @{ name = 'Smooth resume release'; ini = 'coverPercent=80'; env = @{ LITELY_TEST_RELEASE_SECONDS = '1' } })) {
     $p = Start-Copy $case.ini $case.env
     $before = (Still).LastWriteTime
-    $form.Show(); $form.Activate(); Pump $case.during
-    Check "$($case.name): player still fading in after the new still" ([CoverTest]::Surfaces() -ge 1) "surfaces $([CoverTest]::Surfaces()) at $($case.during) s"
-    Pump $case.after
-    Check "$($case.name): player closed after the fade" ([CoverTest]::Surfaces() -eq 0) "surfaces $([CoverTest]::Surfaces())"
-    Check "$($case.name): still refreshed" ((Still).LastWriteTime -gt $before) "$before -> $((Still).LastWriteTime)"
+    Cover
+    $c = Watch-Close $before 8
+    Check "$($case.name): fades onto the new still, then closes" ($c.refreshed -and $c.closed -and $c.gap -ge 0.6) ("refreshed {0}, closed {1} after {2:N2} s" -f $c.refreshed, $c.closed, $c.gap)
     Check "$($case.name): status" ([CoverTest]::Status() -eq 'Litely - desktop covered') ([CoverTest]::Status())
     Uncover
     Check "$($case.name): plays when uncovered" (Wait-Status 'Litely - playing' 4) ([CoverTest]::Status())
+    if ($case.name -eq 'Maximum savings') {
+      Wait-Until { [CoverTest]::Surfaces() -ge 1 } 4 | Out-Null
+      $before = (Still).LastWriteTime
+      Cover
+      $fading = Wait-Until { (Still).LastWriteTime -gt $before } 8
+      Uncover
+      $resumed = Wait-Status 'Litely - playing' 4
+      Check 'uncovered mid-fade: plays' ($fading -and $resumed -and [CoverTest]::Surfaces() -ge 1) "$([CoverTest]::Status()), surfaces $([CoverTest]::Surfaces())"
+      Pump 2
+      Check 'uncovered mid-fade: keeps playing' ([CoverTest]::Status() -eq 'Litely - playing' -and [CoverTest]::Surfaces() -ge 1) "$([CoverTest]::Status()), surfaces $([CoverTest]::Surfaces())"
+    }
     Stop-Copy $p
   }
-  $p = Start-Copy "coverPercent=80`r`nmaximumSavings=1"
-  $form.Show(); $form.Activate(); Pump 4.5
-  Uncover
-  $resumed = Wait-Status 'Litely - playing' 4
-  Check 'uncovered mid-fade: plays' ($resumed -and [CoverTest]::Surfaces() -ge 1) "$([CoverTest]::Status()), surfaces $([CoverTest]::Surfaces())"
-  Pump 5
-  Check 'uncovered mid-fade: keeps playing' ([CoverTest]::Status() -eq 'Litely - playing' -and [CoverTest]::Surfaces() -ge 1) "$([CoverTest]::Status()), surfaces $([CoverTest]::Surfaces())"
-  Stop-Copy $p
-  # A locked screen shows nothing, so the player closes at once instead of fading.
-  $p = Start-Copy 'coverPercent=80'
-  $form.Show(); $form.Activate(); Pump 4
-  [CoverTest]::Post(0x2B1, 7); Pump 2
-  Check 'locked with a strip showing: closes at once' ([CoverTest]::Surfaces() -eq 0) "surfaces $([CoverTest]::Surfaces())"
-  [CoverTest]::Post(0x2B1, 8); Uncover
-  Check 'unlocked: plays' (Wait-Status 'Litely - playing' 4) ([CoverTest]::Status())
-  Stop-Copy $p
-  # The Settings slider: keys and a click save the threshold and re-check coverage at once.
+  # No setting behaves like "Fully covered"; then the Settings slider's keys and clicks save and re-check at once.
   $p = Start-Copy ''
-  $form.Show(); $form.Activate(); Pump 3
-  [CoverTest]::Post(0x111, 11); Pump 3
-  [CoverTest]::MoveLibrary($area.Left, $area.Top); Pump 1
-  $slider = [CoverTest]::Slider()
-  Check 'slider exists' ($slider -ne [IntPtr]::Zero) ''
-  if ($slider -ne [IntPtr]::Zero) {
-    [CoverTest]::Key($slider, 0x25); [CoverTest]::Key($slider, 0x25); Pump 0.5
-    Check 'Left twice saves 80' ((Ini 'coverPercent') -eq '80') (Ini 'coverPercent')
+  Check-Cover 'no setting' 'Litely - playing'
+  [CoverTest]::Post(0x111, 11)
+  $found = Wait-Until { [CoverTest]::Slider() -ne [IntPtr]::Zero } 5
+  Check 'slider exists' $found ''
+  if ($found) {
+    [CoverTest]::MoveLibrary($area.Left, $area.Top); Pump 0.5
+    $slider = [CoverTest]::Slider()
+    function Check-Saved($name, $want) { Check $name (Wait-Until { (Ini 'coverPercent') -eq $want } 2) (Ini 'coverPercent') }
+    [CoverTest]::Key($slider, 0x25); [CoverTest]::Key($slider, 0x25)
+    Check-Saved 'Left twice saves 80' '80'
     Check 'Left twice pauses the 92% covered desktop' (Wait-Status 'Litely - desktop covered' 3) ([CoverTest]::Status())
-    [CoverTest]::Key($slider, 0x23); Pump 0.5
-    Check 'End saves 100' ((Ini 'coverPercent') -eq '100') (Ini 'coverPercent')
+    [CoverTest]::Key($slider, 0x23)
+    Check-Saved 'End saves 100' '100'
     Check 'End resumes' (Wait-Status 'Litely - playing' 3) ([CoverTest]::Status())
-    [CoverTest]::Key($slider, 0x24); Pump 0.5
-    Check 'Home saves 10' ((Ini 'coverPercent') -eq '10') (Ini 'coverPercent')
-    [CoverTest]::ClickStop($slider, 50); Pump 0.5
-    Check 'clicking the middle stop saves 50' ((Ini 'coverPercent') -eq '50') (Ini 'coverPercent')
+    [CoverTest]::Key($slider, 0x24)
+    Check-Saved 'Home saves 10' '10'
+    [CoverTest]::ClickStop($slider, 50)
+    Check-Saved 'clicking the middle stop saves 50' '50'
     [CoverTest]::Key($slider, 0x20); Pump 0.5
     Check 'Space changes nothing' ((Ini 'coverPercent') -eq '50') (Ini 'coverPercent')
   }
-  Stop-Copy $p
+  Uncover; Stop-Copy $p
   Check 'no playback error during the run' (-not $stopped) ''
 } finally {
   if ($form) { $form.Close() }
