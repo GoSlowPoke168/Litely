@@ -16,6 +16,12 @@ public static class LitelyWindow {
     }
     [DllImport("user32")] public static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
     [DllImport("user32")] public static extern IntPtr SendMessageTimeout(IntPtr w, uint m, IntPtr a, IntPtr b, uint flags, uint ms, out IntPtr result);
+    [DllImport("user32")] public static extern bool RedrawWindow(IntPtr w, IntPtr rect, IntPtr region, uint flags);
+    public static void Send(IntPtr w, uint msg, int arg = 0) {
+        IntPtr result;
+        if (SendMessageTimeout(w, msg, (IntPtr)arg, IntPtr.Zero, 2, 5000, out result) == IntPtr.Zero)
+            throw new Exception("Library message failed: " + msg);
+    }
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr w, StringBuilder s, int n);
     public static string Title(IntPtr w) { var b = new StringBuilder(256); GetWindowText(w, b, 256); return b.ToString(); }
     public static bool Responds(IntPtr w) { IntPtr r; return SendMessageTimeout(w, 0, IntPtr.Zero, IntPtr.Zero, 2, 1000, out r) != IntPtr.Zero; }
@@ -54,8 +60,22 @@ try {
     Assert-State 'display-change storm' 'Litely - playing'
     Send-Storm 0x0111 2 20 30
     Assert-State 'even pause/resume storm while playing' 'Litely - playing'
+    # Recreate the resize preview across GDI+ shutdown. A stale bitmap can crash the next paint or exit.
+    foreach ($pass in 1..3) {
+        [LitelyWindow]::Send($window, 0x0111, 10)
+        $library = [LitelyWindow]::Find($app.Id, 'LitelyLibrary')
+        if (!$library) { throw "Library missing on pass $pass" }
+        [LitelyWindow]::Send($library, 0x0231)
+        if (![LitelyWindow]::RedrawWindow($library, [IntPtr]::Zero, [IntPtr]::Zero, 0x101)) { throw 'Preview redraw failed' }
+        [LitelyWindow]::Send($library, 0x0232)
+        [LitelyWindow]::Send($library, 0x0010)
+        if (!$app.HasExited -and [LitelyWindow]::Responds($window)) { continue }
+        throw "Controller stopped responding after Library close $pass"
+    }
+    'Library resize and reopen passed'
     [LitelyWindow]::PostMessage($window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
     if (!$app.WaitForExit(5000)) { throw 'Litely did not exit within 5 s of WM_CLOSE' }
+    if ($app.ExitCode) { throw "Litely exited with code $($app.ExitCode)" }
     'clean exit'
 } finally {
     if (!$app.HasExited) { $app.Kill() }

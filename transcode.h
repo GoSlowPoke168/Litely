@@ -45,7 +45,7 @@ std::wstring videoFilter() {
          std::wstring(1, L'\0') + L"*.*" + std::wstring(1, L'\0');
 }
 
-// Packed NV12 frames at the output size; next() leaves frame empty at the end.
+// NV12 frames at the output size; next() leaves frame empty at the end.
 struct TranscodeSource {
   UINT32 width = 0, height = 0, num = 0, den = 0;
   UINT32 matrix = 0, range = 0, primaries = 0, transfer = 0;
@@ -84,7 +84,7 @@ HRESULT openVideo(Transcode &t, TranscodeSource &s) {
     MFSetAttributeSize(decoded.Get(), MF_MT_FRAME_SIZE, ow, oh);
     return reader->SetCurrentMediaType(transcodeVideo, nullptr, decoded.Get());
   };
-  s.next = [reader, &t, duration = s.duration, first = LONGLONG(-1)](UINT32 ow, UINT32 oh, ComPtr<IMFMediaBuffer> &frame,
+  s.next = [reader, &t, duration = s.duration, first = LONGLONG(-1)](UINT32, UINT32, ComPtr<IMFMediaBuffer> &frame,
                                                                    LONGLONG &time, LONGLONG &span) mutable -> HRESULT {
     frame.Reset();
     ComPtr<IMFSample> sample;
@@ -101,40 +101,42 @@ HRESULT openVideo(Transcode &t, TranscodeSource &s) {
       t.percent = int(std::min(99LL, time * 100 / duration));
     if (FAILED(sample->GetSampleDuration(&span)))
       span = 0;
-    // A decoded frame can be padded (1080 rows stored as 1088); the encoder wants tightly packed planes.
-    ComPtr<IMFMediaBuffer> buffer;
-    TRANSCODE_CHECK(sample->ConvertToContiguousBuffer(&buffer));
-    ComPtr<IMF2DBuffer> planes;
-    BYTE *from = nullptr;
-    LONG pitch = LONG(ow);
-    DWORD size = 0;
-    buffer->GetCurrentLength(&size);
-    if (SUCCEEDED(buffer.As(&planes)))
-      TRANSCODE_CHECK(planes->Lock2D(&from, &pitch));
-    else
-      TRANSCODE_CHECK(buffer->Lock(&from, nullptr, nullptr));
-    UINT32 rows = std::max(oh, UINT32(size / std::max(1L, pitch) * 2 / 3));
-    ComPtr<IMFMediaBuffer> packed;
-    HRESULT made = MFCreateMemoryBuffer(ow * oh * 3 / 2, &packed);
-    BYTE *to = nullptr;
-    if (SUCCEEDED(made))
-      made = packed->Lock(&to, nullptr, nullptr);
-    if (SUCCEEDED(made)) {
-      for (UINT32 y = 0; y < oh; y++)
-        memcpy(to + y * ow, from + y * pitch, ow);
-      for (UINT32 y = 0; y < oh / 2; y++)
-        memcpy(to + ow * oh + y * ow, from + (rows + y) * pitch, ow);
-      packed->Unlock();
-      packed->SetCurrentLength(ow * oh * 3 / 2);
-    }
-    if (planes)
-      planes->Unlock2D();
-    else
-      buffer->Unlock();
-    TRANSCODE_CHECK(made);
-    frame = packed;
-    return S_OK;
+    return sample->ConvertToContiguousBuffer(&frame);
   };
+  return S_OK;
+}
+
+// A decoded frame can be padded (1080 rows stored as 1088); the encoder wants tightly packed planes.
+HRESULT packVideoFrame(ComPtr<IMFMediaBuffer> &frame, UINT32 ow, UINT32 oh) {
+  ComPtr<IMF2DBuffer> planes;
+  BYTE *from = nullptr;
+  LONG pitch = LONG(ow);
+  DWORD size = 0;
+  TRANSCODE_CHECK(frame->GetCurrentLength(&size));
+  if (SUCCEEDED(frame.As(&planes)))
+    TRANSCODE_CHECK(planes->Lock2D(&from, &pitch));
+  else
+    TRANSCODE_CHECK(frame->Lock(&from, nullptr, nullptr));
+  UINT32 rows = std::max(oh, UINT32(size / std::max(1L, pitch) * 2 / 3));
+  ComPtr<IMFMediaBuffer> packed;
+  HRESULT made = MFCreateMemoryBuffer(ow * oh * 3 / 2, &packed);
+  BYTE *to = nullptr;
+  if (SUCCEEDED(made))
+    made = packed->Lock(&to, nullptr, nullptr);
+  if (SUCCEEDED(made)) {
+    for (UINT32 y = 0; y < oh; y++)
+      memcpy(to + y * ow, from + y * pitch, ow);
+    for (UINT32 y = 0; y < oh / 2; y++)
+      memcpy(to + ow * oh + y * ow, from + (rows + y) * pitch, ow);
+    packed->Unlock();
+    packed->SetCurrentLength(ow * oh * 3 / 2);
+  }
+  if (planes)
+    planes->Unlock2D();
+  else
+    frame->Unlock();
+  TRANSCODE_CHECK(made);
+  frame = packed;
   return S_OK;
 }
 
@@ -331,7 +333,8 @@ bool videoFacts(const fs::path &file, DWORD &frameWidth, DWORD &frameHeight, DWO
 
 HRESULT transcodeRun(Transcode &t, const fs::path &temp) {
   TranscodeSource s;
-  TRANSCODE_CHECK(isGif(t.source) ? openGif(t, s) : openVideo(t, s));
+  const bool gif = isGif(t.source);
+  TRANSCODE_CHECK(gif ? openGif(t, s) : openVideo(t, s));
   UINT32 w = s.width, h = s.height, num = s.num, den = s.den;
   double scale = t.limit ? std::min({1., t.limit / double(h), t.limit * 16 / 9. / w}) : 1;
   UINT32 ow = UINT32(w * scale) & ~1u, oh = UINT32(h * scale) & ~1u;
@@ -403,7 +406,12 @@ HRESULT transcodeRun(Transcode &t, const fs::path &temp) {
   ComPtr<IMFMediaBuffer> held;
   LONGLONG heldEnd = 0, k = 0;
   auto emit = [&](LONGLONG until) -> HRESULT {
-    for (; held && at(k) < until; k++) {
+    if (!held || at(k) >= until)
+      return S_OK;
+    // Pack only frames that survive rate conversion. GIF frames are already packed.
+    if (!gif)
+      TRANSCODE_CHECK(packVideoFrame(held, ow, oh));
+    for (; at(k) < until; k++) {
       ComPtr<IMFSample> out;
       TRANSCODE_CHECK(MFCreateSample(&out));
       out->AddBuffer(held.Get());

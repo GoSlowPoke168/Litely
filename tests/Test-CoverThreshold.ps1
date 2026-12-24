@@ -60,7 +60,11 @@ function Start-Copy($ini, $extra = @{}) {
   if (-not (Wait-Until { Still } 5)) { throw 'Test copy wrote no still' }
   $p
 }
-function Ini($key) { $line = Get-Content (Join-Path $data 'Litely\settings.ini') | ? { $_ -match "^$key=" }; "$line" -replace "^$key=", '' }
+. "$PSScriptRoot\Read-TestSettings.ps1"
+function Ini($key) {
+  $lines = Read-TestSettings (Join-Path $data 'Litely\settings.ini')
+  return ($lines -match "^$key=") -replace "^$key=", ''
+}
 function Stop-Copy($p) { [CoverTest]::Close(); if (-not $p.WaitForExit(10000)) { Check 'test copy exits on close' $false "pid $($p.Id)"; $p.Kill(); $p.WaitForExit() | Out-Null } }
 # Waits for a new still, then for the player to close; a fade takes about 1 s between the two, a cut almost none.
 function Watch-Close($before, $seconds) {

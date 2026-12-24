@@ -26,7 +26,7 @@ function Invoke-Probe($clip, $pipeline, [switch]$Topmost) {
     $start = [Diagnostics.ProcessStartInfo]::new($exe, ('--probe "{0}" "{1}"' -f $clip, $report))
     $start.UseShellExecute = $false
     $start.Environment['LITELY_PROBE_SECONDS'] = "$Seconds"
-    if ($pipeline -eq 'legacy') { $start.Environment['LITELY_PIPELINE'] = 'legacy' }
+    $start.Environment['LITELY_PIPELINE'] = $pipeline
     if ($Topmost) { $start.Environment['LITELY_PROBE_TOPMOST'] = '1' }
     $probe = [Diagnostics.Process]::Start($start)
     if (!$probe.WaitForExit(1000 * ($Seconds + 40))) { $probe.Kill(); throw "Probe timed out ($pipeline, $clip)" }

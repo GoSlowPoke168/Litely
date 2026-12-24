@@ -1,5 +1,6 @@
 param([Parameter(Mandatory)][string]$Clip)
 $ErrorActionPreference = "Stop"
+. "$PSScriptRoot\Read-TestSettings.ps1"
 if (Get-Process Litely -ErrorAction SilentlyContinue) { throw "Exit the running tray app before this test." }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -TypeDefinition @"
@@ -8,6 +9,23 @@ using System.Runtime.InteropServices;
 using System.Diagnostics;
 using System.Threading.Tasks;
 public class DesktopTest {
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
+    public static bool HasSurface(int pid) {
+        bool found = false;
+        EnumWindows((parent, unused) => {
+            IntPtr h = IntPtr.Zero;
+            while ((h = FindWindowEx(parent, h, "LitelySurface", null)) != IntPtr.Zero) {
+                int owner;
+                GetWindowThreadProcessId(h, out owner);
+                if (owner == pid) { found = true; return false; }
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
     [DllImport("dwmapi.dll")] static extern int DwmFlush();
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h,uint msg,IntPtr w,IntPtr l,uint flags,uint timeout,out UIntPtr result);
     public static Task<double[]> ObserveResume(IntPtr hwnd) {
@@ -58,7 +76,7 @@ function Wait-Player($predicate) {
     $h=[DesktopTest]::FindWindow("LitelyController",[IntPtr]::Zero)
     $title=New-Object Text.StringBuilder 256
     [void][DesktopTest]::GetWindowText($h,$title,256)
-    Get-Content -LiteralPath $ini | Out-Host
+    Read-TestSettings $ini | Out-Host
     throw "Timed out in $stage. Controller $h, status $title, PID $($p.Id), RAM $($p.WorkingSet64)."
 }
 function Tray-Status {
@@ -68,7 +86,8 @@ function Tray-Status {
 }
 # Start-Process does not reliably forward a changed environment.
 function Start-Test {
-    $start=[Diagnostics.ProcessStartInfo]::new($exe)
+    # Measure the tray player without the Library's artwork and live statistics.
+    $start=[Diagnostics.ProcessStartInfo]::new($exe, '--startup')
     $start.UseShellExecute=$false
     $start.Environment['LOCALAPPDATA']=$testRoot
     $start.Environment['LITELY_TEST_SKIP_PERSONALIZATION']='1'
@@ -85,7 +104,7 @@ try {
     $hwnd=[DesktopTest]::FindWindow("LitelyController",[IntPtr]::Zero)
     [void][DesktopTest]::PostMessage($hwnd,0x111,[IntPtr]2,[IntPtr]::Zero)
     $stage="visible"
-    $active=Wait-Player {param($p) $p.WorkingSet64 -gt 55MB}
+    $active=Wait-Player {param($p) [DesktopTest]::HasSurface($p.Id)}
     "Visible player PID $($active.Id)"
     Start-Sleep -Milliseconds 700
     $poster=Get-ChildItem -LiteralPath $config -Filter "wallpaper-*.bmp" -File | Where-Object { $_.Name -notlike "*.preview.bmp" }
@@ -129,7 +148,7 @@ try {
     $stage="pause"
     [void](Wait-Player {param($p) $p.Id -eq $active.Id -and (Tray-Status) -like "*paused"})
     if ([DesktopTest]::FindWindow("LitelyController",[IntPtr]::Zero) -ne $hwnd) { throw "Tray window changed" }
-    [void](Wait-Player {param($p) (Get-Content -LiteralPath $ini) -contains "paused=1"})
+    [void](Wait-Player {param($p) (Read-TestSettings $ini) -contains "paused=1"})
     Start-Sleep -Milliseconds ([Windows.Forms.SystemInformation]::DoubleClickTime + 30)
     $observer=[DesktopTest]::ObserveResume($hwnd)
     $stage="manual resume"
@@ -139,18 +158,18 @@ try {
     "Manual pause and resume kept the same tray window and process"
     [void][DesktopTest]::PostMessage($hwnd,0x2B1,[IntPtr]7,[IntPtr]::Zero)
     $stage="session lock notification"
-    [void](Wait-Player {param($p) $p.WorkingSet64 -lt 55MB})
+    [void](Wait-Player {param($p) ![DesktopTest]::HasSurface($p.Id) -and $p.WorkingSet64 -lt 55MB})
     [void][DesktopTest]::PostMessage($hwnd,0x2B1,[IntPtr]8,[IntPtr]::Zero)
     $stage="session unlock notification"
-    [void](Wait-Player {param($p) $p.WorkingSet64 -gt 55MB})
+    [void](Wait-Player {param($p) [DesktopTest]::HasSurface($p.Id)})
     "Lock notification released renderer memory; unlock restored playback"
     Start-Sleep -Milliseconds 600
     [void][DesktopTest]::PostMessage($hwnd,0x111,[IntPtr]2,[IntPtr]::Zero)
     $stage="warm pause before switching modes"
-    [void](Wait-Player {param($p) (Get-Content $ini) -contains "paused=1" -and $p.WorkingSet64 -gt 55MB})
+    [void](Wait-Player {param($p) (Read-TestSettings $ini) -contains "paused=1" -and [DesktopTest]::HasSurface($p.Id)})
     [void][DesktopTest]::PostMessage($hwnd,0x111,[IntPtr]5,[IntPtr]::Zero)
     $stage="maximum savings while paused"
-    [void](Wait-Player {param($p) (Get-Content $ini) -contains "maximumSavings=1" -and $p.WorkingSet64 -lt 55MB})
+    [void](Wait-Player {param($p) (Read-TestSettings $ini) -contains "maximumSavings=1" -and ![DesktopTest]::HasSurface($p.Id) -and $p.WorkingSet64 -lt 55MB})
     [void][DesktopTest]::PostMessage($hwnd,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
     if (!$active.WaitForExit(5000)) {throw "Test instance did not exit"}
     $env:LOCALAPPDATA=$testRoot
@@ -161,14 +180,14 @@ try {
     $hwnd=[DesktopTest]::FindWindow("LitelyController",[IntPtr]::Zero)
     [void][DesktopTest]::PostMessage($hwnd,0x111,[IntPtr]2,[IntPtr]::Zero)
     $stage="cold resume"
-    [void](Wait-Player {param($p) $p.WorkingSet64 -gt 55MB})
+    [void](Wait-Player {param($p) [DesktopTest]::HasSurface($p.Id)})
     Start-Sleep -Milliseconds 600
     [void][DesktopTest]::PostMessage($hwnd,0x111,[IntPtr]2,[IntPtr]::Zero)
     $stage="saved maximum savings mode"
-    [void](Wait-Player {param($p) (Get-Content $ini) -contains "paused=1" -and $p.WorkingSet64 -lt 55MB})
+    [void](Wait-Player {param($p) (Read-TestSettings $ini) -contains "paused=1" -and ![DesktopTest]::HasSurface($p.Id) -and $p.WorkingSet64 -lt 55MB})
     [void][DesktopTest]::PostMessage($hwnd,0x111,[IntPtr]4,[IntPtr]::Zero)
     $stage="switch back to smooth resume"
-    [void](Wait-Player {param($p) (Get-Content $ini) -contains "maximumSavings=0"})
+    [void](Wait-Player {param($p) (Read-TestSettings $ini) -contains "maximumSavings=0"})
     "Switching to Maximum savings released memory while paused; restart retained that behavior; Smooth resume was selectable again"
 } finally {
     $env:LOCALAPPDATA=$oldLocal
@@ -176,8 +195,10 @@ try {
     foreach ($f in $forms) { $f.Dispose() }
     $hwnd=[DesktopTest]::FindWindow("LitelyController",[IntPtr]::Zero)
     if($hwnd -ne [IntPtr]::Zero) { [void][DesktopTest]::PostMessage($hwnd,0x10,[IntPtr]::Zero,[IntPtr]::Zero) }
-    Start-Sleep -Milliseconds 500
     $shell.UndoMinimizeAll()
+    foreach ($player in $initial,$restarted) {
+        if ($player -and !$player.WaitForExit(10000)) { throw "Test instance did not exit during cleanup" }
+    }
     Get-ChildItem -LiteralPath $config -Filter "wallpaper-*.bmp" -File | ForEach-Object { Remove-Item -LiteralPath $_.FullName }
     if(Test-Path -LiteralPath $ini){Remove-Item -LiteralPath $ini}
     if((Get-ChildItem -LiteralPath $config).Count -eq 0){[IO.Directory]::Delete($config)}

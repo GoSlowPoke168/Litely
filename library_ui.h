@@ -1,5 +1,6 @@
 #include <propkey.h>
 #include <mfreadwrite.h>
+#include <list>
 #include <map>
 #include <regex>
 #include <set>
@@ -22,7 +23,7 @@ float previewOpacity = 1;
 // Switching videos cross-fades the scaled previews: the old one stays underneath while the new one fades in.
 float switchFade = 1, switchProgress = 1;
 std::chrono::steady_clock::time_point switchStart;
-struct ScaledPreview{HBITMAP bitmap=nullptr;const void *of=nullptr;int wide=0,tall=0;} previewScaled,previewFrom;
+struct ScaledPreview{HBITMAP bitmap=nullptr;const void *of=nullptr;int wide=0,tall=0;} previewScaled,previewFrom,quickPreview;
 void dropScaled(ScaledPreview &p){if(p.bitmap)DeleteObject(p.bitmap);p=ScaledPreview{};}
 // True while the Library panel is moving: images are scaled quickly and tiles stretched instead of redrawn.
 #pragma comment(lib,"winmm.lib")
@@ -46,6 +47,7 @@ HBITMAP canvasFor(int slot, HDC reference, int wide, int tall, bool &owned) {
   return c.bitmap;
 }
 void releaseCanvases() {
+  dropScaled(quickPreview);
   for (auto &c : canvases) {
     if (c.bitmap)
       DeleteObject(c.bitmap);
@@ -473,84 +475,117 @@ std::unique_ptr<Gdiplus::Bitmap> readArtwork(const fs::path &path,bool thumbnail
 }
 constexpr UINT PreviewReady=WM_APP+30;
 unsigned previewRequest=0;
+void makePreview(const fs::path &video,const fs::path &path){
+  HRESULT initialized=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+  if(FAILED(initialized))return;
+  try{
+    ComPtr<IShellItemImageFactory> factory;
+    HBITMAP image=nullptr;
+    if(SUCCEEDED(SHCreateItemFromParsingName(video.c_str(),nullptr,IID_PPV_ARGS(&factory))) &&
+       SUCCEEDED(factory->GetImage({768,432},SIIGBF_THUMBNAILONLY,&image))){
+      Gdiplus::GdiplusStartupInput input;ULONG_PTR token=0;
+      if(Gdiplus::GdiplusStartup(&token,&input,nullptr)==Gdiplus::Ok){
+        {
+          Gdiplus::Bitmap bitmap(image,nullptr);
+          CLSID encoder{0x557cf400,0x1a04,0x11d3,{0x9a,0x73,0,0,0xf8,0x1e,0xf3,0x2e}};
+          auto temp=path;temp+=L".tmp";
+          if(bitmap.Save(temp.c_str(),&encoder,nullptr)==Gdiplus::Ok)
+            MoveFileEx(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING);
+        }
+        Gdiplus::GdiplusShutdown(token);
+      }
+      DeleteObject(image);
+    }
+    if(!fs::exists(path)){
+      check(MFStartup(MF_VERSION));
+      struct MediaLifetime { ~MediaLifetime(){MFShutdown();} } mediaLifetime;
+      ComPtr<IMFAttributes> attributes;
+      ComPtr<IMFSourceReader> reader;
+      ComPtr<IMFMediaType> type,actual;
+      check(MFCreateAttributes(&attributes,1));
+      check(attributes->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,TRUE));
+      check(MFCreateSourceReaderFromURL(video.c_str(),attributes.Get(),&reader));
+      check(reader->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS,FALSE));
+      check(reader->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM,TRUE));
+      check(MFCreateMediaType(&type));
+      check(type->SetGUID(MF_MT_MAJOR_TYPE,MFMediaType_Video));
+      check(type->SetGUID(MF_MT_SUBTYPE,MFVideoFormat_RGB32));
+      check(reader->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM,nullptr,type.Get()));
+      check(reader->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM,&actual));
+      UINT frameWidth=0,frameHeight=0;
+      check(MFGetAttributeSize(actual.Get(),MF_MT_FRAME_SIZE,&frameWidth,&frameHeight));
+      ComPtr<IMFSample> sample;
+      for(int attempt=0;attempt<100 && !sample;attempt++){
+        DWORD flags=0;
+        check(reader->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM,0,nullptr,&flags,nullptr,&sample));
+        if(flags&MF_SOURCE_READERF_ENDOFSTREAM)break;
+      }
+      if(sample){
+        ComPtr<IMFMediaBuffer> buffer;check(sample->ConvertToContiguousBuffer(&buffer));
+        BYTE *pixels=nullptr;DWORD length=0;
+        check(buffer->Lock(&pixels,nullptr,&length));
+        LONG stride=(LONG)MFGetAttributeUINT32(actual.Get(),MF_MT_DEFAULT_STRIDE,frameWidth*4);
+        if(frameWidth && frameHeight && (unsigned long long)abs(stride)*frameHeight<=length){
+          BITMAPFILEHEADER header{};BITMAPINFOHEADER info{};
+          info.biSize=sizeof info;info.biWidth=frameWidth;info.biHeight=stride<0?(LONG)frameHeight:-(LONG)frameHeight;
+          info.biPlanes=1;info.biBitCount=32;
+          header.bfType=0x4d42;header.bfOffBits=sizeof header+sizeof info;
+          header.bfSize=header.bfOffBits+frameWidth*frameHeight*4;
+          auto temp=path;temp+=L".tmp";
+          std::ofstream out(temp,std::ios::binary);
+          out.write((char*)&header,sizeof header);out.write((char*)&info,sizeof info);
+          for(UINT row=0;row<frameHeight;row++)out.write((char*)pixels+row*abs(stride),frameWidth*4);
+          out.close();
+          if(out)MoveFileEx(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING);
+        }
+        buffer->Unlock();
+      }
+    }
+  }catch(HRESULT error){
+    std::ofstream log(path.wstring()+L".error");
+    log<<std::hex<<(unsigned)error;
+  }catch(...){}
+  CoUninitialize();
+}
 void requestPreview(const fs::path &video){
   auto path=thumbnailPath(video);
   if(fs::exists(path))return;
-  unsigned request=++previewRequest;
-  HWND window=libraryWindow;
-  std::thread([video,path,request,window]{
-    HRESULT initialized=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
-    if(FAILED(initialized))return;
-    try{
-      ComPtr<IShellItemImageFactory> factory;
-      HBITMAP image=nullptr;
-      if(SUCCEEDED(SHCreateItemFromParsingName(video.c_str(),nullptr,IID_PPV_ARGS(&factory))) &&
-         SUCCEEDED(factory->GetImage({768,432},SIIGBF_THUMBNAILONLY,&image))){
-        Gdiplus::GdiplusStartupInput input;ULONG_PTR token=0;
-        if(Gdiplus::GdiplusStartup(&token,&input,nullptr)==Gdiplus::Ok){
-          {
-            Gdiplus::Bitmap bitmap(image,nullptr);
-            CLSID encoder{0x557cf400,0x1a04,0x11d3,{0x9a,0x73,0,0,0xf8,0x1e,0xf3,0x2e}};
-            auto temp=path;temp+=L".tmp";
-            if(bitmap.Save(temp.c_str(),&encoder,nullptr)==Gdiplus::Ok)
-              MoveFileEx(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING);
-          }
-          Gdiplus::GdiplusShutdown(token);
-        }
-        DeleteObject(image);
-      }
-      if(!fs::exists(path)){
-        check(MFStartup(MF_VERSION));
-        struct MediaLifetime { ~MediaLifetime(){MFShutdown();} } mediaLifetime;
-        ComPtr<IMFAttributes> attributes;
-        ComPtr<IMFSourceReader> reader;
-        ComPtr<IMFMediaType> type,actual;
-        check(MFCreateAttributes(&attributes,1));
-        check(attributes->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,TRUE));
-        check(MFCreateSourceReaderFromURL(video.c_str(),attributes.Get(),&reader));
-        check(reader->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS,FALSE));
-        check(reader->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM,TRUE));
-        check(MFCreateMediaType(&type));
-        check(type->SetGUID(MF_MT_MAJOR_TYPE,MFMediaType_Video));
-        check(type->SetGUID(MF_MT_SUBTYPE,MFVideoFormat_RGB32));
-        check(reader->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM,nullptr,type.Get()));
-        check(reader->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM,&actual));
-        UINT frameWidth=0,frameHeight=0;
-        check(MFGetAttributeSize(actual.Get(),MF_MT_FRAME_SIZE,&frameWidth,&frameHeight));
-        ComPtr<IMFSample> sample;
-        for(int attempt=0;attempt<100 && !sample;attempt++){
-          DWORD flags=0;
-          check(reader->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM,0,nullptr,&flags,nullptr,&sample));
-          if(flags&MF_SOURCE_READERF_ENDOFSTREAM)break;
-        }
-        if(sample){
-          ComPtr<IMFMediaBuffer> buffer;check(sample->ConvertToContiguousBuffer(&buffer));
-          BYTE *pixels=nullptr;DWORD length=0;
-          check(buffer->Lock(&pixels,nullptr,&length));
-          LONG stride=(LONG)MFGetAttributeUINT32(actual.Get(),MF_MT_DEFAULT_STRIDE,frameWidth*4);
-          if(frameWidth && frameHeight && (unsigned long long)abs(stride)*frameHeight<=length){
-            BITMAPFILEHEADER header{};BITMAPINFOHEADER info{};
-            info.biSize=sizeof info;info.biWidth=frameWidth;info.biHeight=stride<0?(LONG)frameHeight:-(LONG)frameHeight;
-            info.biPlanes=1;info.biBitCount=32;
-            header.bfType=0x4d42;header.bfOffBits=sizeof header+sizeof info;
-            header.bfSize=header.bfOffBits+frameWidth*frameHeight*4;
-            auto temp=path;temp+=L".tmp";
-            std::ofstream out(temp,std::ios::binary);
-            out.write((char*)&header,sizeof header);out.write((char*)&info,sizeof info);
-            for(UINT row=0;row<frameHeight;row++)out.write((char*)pixels+row*abs(stride),frameWidth*4);
-            out.close();
-            if(out)MoveFileEx(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING);
-          }
-          buffer->Unlock();
-        }
-      }
-    }catch(HRESULT error){
-      std::ofstream log(path.wstring()+L".error");
-      log<<std::hex<<(unsigned)error;
-    }catch(...){}
-    CoUninitialize();
-    PostMessage(window,PreviewReady,request,0);
+
+  // A decoder per missing thumbnail can exhaust memory. Two workers serve the newest requests first.
+  struct Queue {
+    struct Job { fs::path video,path; HWND window; unsigned request; bool running=false; };
+    std::mutex mutex;
+    std::list<Job> jobs;
+    unsigned workers=0;
+  };
+  static auto shared=std::make_shared<Queue>();
+  std::lock_guard<std::mutex> lock(shared->mutex);
+  auto &jobs=shared->jobs;
+  auto same=std::find_if(jobs.begin(),jobs.end(),[&](const auto &job){return job.path==path;});
+  if(same!=jobs.end()){
+    same->window=libraryWindow;
+    same->request=++previewRequest;
+    jobs.splice(jobs.begin(),jobs,same);
+    return;
+  }
+  jobs.push_front({video,path,libraryWindow,++previewRequest});
+  if(shared->workers==2)return;
+  std::thread([queue=shared]{
+    std::unique_lock<std::mutex> hold(queue->mutex);
+    auto &pending=queue->jobs;
+    for(;;){
+      auto job=std::find_if(pending.begin(),pending.end(),[](const auto &item){return !item.running;});
+      if(job==pending.end())break;
+      job->running=true;
+      hold.unlock();
+      makePreview(job->video,job->path);
+      hold.lock();
+      PostMessage(job->window,PreviewReady,job->request,0);
+      pending.erase(job);
+    }
+    --queue->workers;
   }).detach();
+  ++shared->workers;
 }
 // Shared look for radio rows (Settings) and radio chips (Import): anti-aliased indicator, label, optional description.
 void drawChoice(HDC dc,RECT r,const std::wstring &label,const wchar_t *description,bool checked,bool checkbox,
@@ -1197,6 +1232,8 @@ INT_PTR CALLBACK renameProc(HWND dialog,UINT message,WPARAM a,LPARAM b){
 void updateActionLabel();
 
 void loadPreview() {
+  dropScaled(quickPreview);
+  previewScaled.of=nullptr;
   previewImage.reset();
   int i = selectedIndex();
   if (i >= 0 && i < (int)libraryFiles.size()) {
@@ -1225,7 +1262,7 @@ void loadPreview() {
 void placeList();
 void scrollReveal(int index,bool animate);
 // Finished row images, so scrolling copies pixels instead of redrawing rows.
-struct RowImage{HBITMAP bitmap=nullptr;unsigned key=0;int wide=0,tall=0;};
+struct RowImage{HBITMAP bitmap=nullptr;unsigned key=0;int wide=0,tall=0;bool triedTile=false;};
 std::vector<RowImage> rowCache;
 std::vector<std::unique_ptr<Gdiplus::Bitmap>> tileImages;
 void clearRowCache(){
@@ -1234,7 +1271,10 @@ void clearRowCache(){
   tileImages.clear();
 }
 void dropRow(int i){
-  if(i>=0 && i<(int)rowCache.size())rowCache[i].key=0;
+  if(i>=0 && i<(int)rowCache.size()){
+    if(rowCache[i].bitmap)DeleteObject(rowCache[i].bitmap);
+    rowCache[i]={};
+  }
   if(i>=0 && i<(int)tileImages.size())tileImages[i].reset();
 }
 void fillList(const fs::path &preferred = source) {
@@ -2056,6 +2096,12 @@ void drawCell(HDC buffer,RECT r,int i,bool selected,bool hot,bool more,bool focu
   if(selected){fillRound(buffer,card,cSelectedLine,8);InflateRect(&card,-1,-1);}
   if(selected || hot)fillRound(buffer,card,fill,7);
   RECT thumb{r.left+8,r.top+8,r.right-8,r.top+8+(r.right-r.left-16)*9/16};
+  // Hover repaints the same tile every tick. PreviewReady invalidates the row when artwork arrives.
+  if(!tileImages[i] && !rowCache[i].triedTile){
+    rowCache[i].triedTile=true;
+    try{tileImages[i]=readTile(artworkPath(libraryFiles[i]));}
+    catch(const fs::filesystem_error&){ /* A disconnected source keeps its placeholder. */ }
+  }
   if(tileImages[i] && tileImages[i]->GetLastStatus()==Gdiplus::Ok)drawCover(buffer,tileImages[i].get(),thumb);
   else{fillRound(buffer,thumb,cRaised,4);paintIcon(buffer,L"",thumb,22,cMuted);}
   roundCorners(buffer,thumb,4,fill);
@@ -2139,7 +2185,6 @@ unsigned cellKey(int i,bool grid,bool focus){
 void renderCell(HDC reference,HDC cell,int i,const Cells &c,unsigned key,bool grid,bool focus){
   if((int)rowCache.size()<=i)rowCache.resize(libraryFiles.size());
   if((int)tileImages.size()<=i)tileImages.resize(libraryFiles.size());
-  if(grid && !tileImages[i])tileImages[i]=readTile(artworkPath(libraryFiles[i]));
   auto &kept=rowCache[i];
   if(kept.bitmap)DeleteObject(kept.bitmap);
   kept={CreateCompatibleBitmap(reference,c.wide,c.tall),key,c.wide,c.tall};
@@ -2205,10 +2250,16 @@ LRESULT CALLBACK scrollProc(HWND w,UINT m,WPARAM a,LPARAM b){
     if((int)rowCache.size()<count)rowCache.resize(count);
     if((int)tileImages.size()<count)tileImages.resize(count);
     if((int)lift.size()<count)lift.resize(count);
+    // Keep a page either side for reverse scrolling. Resizes pre-render the destination layout.
+    int margin=std::max<int>(r.bottom,c.tall);
     std::vector<int> raised;
     for(int i=0;i<count;i++){
       int x=i%c.cols*c.wide,y=i/c.cols*c.tall-offset;
-      if(y+c.tall<=0 || y>=r.bottom)continue;
+      if(y+c.tall<=0 || y>=r.bottom){
+        if(!fastDraw && (y+c.tall<=-margin || y>=r.bottom+margin) && (rowCache[i].bitmap || tileImages[i]))
+          dropRow(i);
+        continue;
+      }
       if(grid && !fastDraw && lift[i]>.001f){
         if(i==hoveredRow)raised.push_back(i);else raised.insert(raised.begin(),i);
         continue;
@@ -3330,22 +3381,20 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
         {UiDC mapping(dc);panel(dc,art,cRaised);}
         RECT damage=units(ps.rcPaint),hit{};
         if(previewImage && IntersectRect(&hit,&art,&damage)){
-          static std::unique_ptr<Gdiplus::Bitmap> quick;static Gdiplus::Bitmap *quickOf=nullptr;static HBITMAP quickBitmap=nullptr;
-          if(fastDraw && quickOf!=previewImage.get()){
+          if(fastDraw && !quickPreview.bitmap){
             UINT iw=previewImage->GetWidth(),ih=previewImage->GetHeight(),sw=std::min(iw,960u),sh=std::max(1u,ih*sw/std::max(1u,iw));
-            quick=std::make_unique<Gdiplus::Bitmap>(sw,sh,PixelFormat32bppPARGB);
-            Gdiplus::Graphics g(quick.get());g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+            Gdiplus::Bitmap quick(sw,sh,PixelFormat32bppPARGB);
+            Gdiplus::Graphics g(&quick);g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
             g.DrawImage(previewImage.get(),0,0,sw,sh);
-            quickOf=previewImage.get();
-            if(quickBitmap)DeleteObject(quickBitmap);
-            quickBitmap=nullptr;quick->GetHBITMAP(Gdiplus::Color(255,38,40,54),&quickBitmap);
+            quickPreview.wide=int(sw);quickPreview.tall=int(sh);
+            quick.GetHBITMAP(Gdiplus::Color(255,38,40,54),&quickPreview.bitmap);
           }
-          if(fastDraw && quickBitmap){
+          if(fastDraw && quickPreview.bitmap){
             DeviceDC devicePixels(dc);
             RECT box{px(art.left),px(art.top),px(art.right),px(art.bottom)};
-            double bw=box.right-box.left,bh=box.bottom-box.top,iw=quick->GetWidth(),ih=quick->GetHeight(),scale=std::max(bw/iw,bh/ih);
+            double bw=box.right-box.left,bh=box.bottom-box.top,iw=quickPreview.wide,ih=quickPreview.tall,scale=std::max(bw/iw,bh/ih);
             int sw=(int)(bw/scale),sh=(int)(bh/scale);
-            HDC image=CreateCompatibleDC(dc);auto before=SelectObject(image,quickBitmap);
+            HDC image=CreateCompatibleDC(dc);auto before=SelectObject(image,quickPreview.bitmap);
             BLENDFUNCTION blend{AC_SRC_OVER,0,(BYTE)(255*previewOpacity),0};
             GdiAlphaBlend(dc,box.left,box.top,box.right-box.left,box.bottom-box.top,image,(int)(iw-sw)/2,(int)(ih-sh)/2,sw,sh,blend);
             SelectObject(image,before);DeleteDC(image);
@@ -3450,6 +3499,8 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
     case WM_DESTROY:
       ++previewRequest;
       hoveredRow=-1;
+      libraryFiles.clear();
+      nameCache.clear();
       previewImage.reset();
       dropScaled(previewScaled);dropScaled(previewFrom);
       rowImages.clear();

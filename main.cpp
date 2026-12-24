@@ -742,7 +742,9 @@ void draw() {
   ComPtr<ID3D11Texture2D> texture;
   if (leanActive) {
     bool acquired = leanAcquire(&pts);
-    leanSchedule();
+    // A direct frame gets its next deadline after leanAdvance().
+    if (!directActive || !acquired)
+      leanSchedule();
     if (!acquired)
       return;
     if (posterPending || checkFrontBuffer) {
@@ -768,7 +770,7 @@ void draw() {
   }
   if (checkFrontBuffer)
     capture(texture.Get());
-  if (leanActive) {
+  if (leanActive && texture) {
     texture.Reset();
     leanDropStill();
   }
@@ -807,21 +809,17 @@ void draw() {
   ++frames;
 }
 void capture(ID3D11Texture2D *frame) {
+  // Read the full-resolution still in strips instead of staging another full BGRA frame.
   D3D11_TEXTURE2D_DESC desc{};
   desc.Width = width;
-  desc.Height = height;
+  desc.Height = std::min(height, 256u);
   desc.MipLevels = desc.ArraySize = 1;
   desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
   desc.SampleDesc.Count = 1;
-  desc.BindFlags = D3D11_BIND_RENDER_TARGET;
   ComPtr<ID3D11Texture2D> staging;
-  desc.BindFlags = 0;
   desc.Usage = D3D11_USAGE_STAGING;
   desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
   check(device->CreateTexture2D(&desc, nullptr, &staging));
-  context->CopyResource(staging.Get(), frame);
-  D3D11_MAPPED_SUBRESOURCE map{};
-  check(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map));
   BITMAPINFOHEADER ih{};
   ih.biSize = sizeof(ih);
   ih.biWidth = width;
@@ -837,13 +835,26 @@ void capture(ID3D11Texture2D *frame) {
   std::ofstream out(tmp, std::ios::binary);
   out.write((char *)&header, sizeof(header));
   out.write((char *)&ih, sizeof(ih));
-  for (UINT i = 0; i < height; i++)
-    out.write((char *)map.pData + i * map.RowPitch, width * 4);
+  HRESULT hr = S_OK;
+  for (UINT y = 0; y < height && out; y += desc.Height) {
+    const UINT rows = std::min(desc.Height, height - y);
+    D3D11_BOX box{0, y, 0, width, y + rows, 1};
+    context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, frame, 0, &box);
+    D3D11_MAPPED_SUBRESOURCE map{};
+    hr = context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map);
+    if (FAILED(hr))
+      break;
+    if (map.RowPitch == width * 4)
+      out.write((char *)map.pData, rows * map.RowPitch);
+    else
+      for (UINT i = 0; i < rows; ++i)
+        out.write((char *)map.pData + i * map.RowPitch, width * 4);
+    context->Unmap(staging.Get(), 0);
+  }
   out.close();
-  context->Unmap(staging.Get(), 0);
-  if (!out) {
+  if (FAILED(hr) || !out) {
     DeleteFileW(tmp.c_str());
-    throw HRESULT_FROM_WIN32(ERROR_WRITE_FAULT);
+    throw FAILED(hr) ? hr : HRESULT_FROM_WIN32(ERROR_WRITE_FAULT);
   }
   // Explorer and thumbnailers briefly hold the current still open.
   for (int attempt = 0;; attempt++) {
@@ -1006,9 +1017,6 @@ bool closeWithStill() {
   freeze(false);
   return true;
 }
-struct Coverage {
-  HRGN region;
-};
 BOOL CALLBACK subtractWindow(HWND w, LPARAM arg) {
   if (!IsWindowVisible(w) || IsIconic(w) || w == controller)
     return TRUE;
@@ -1056,10 +1064,12 @@ BOOL CALLBACK subtractWindow(HWND w, LPARAM arg) {
     GetWindowRect(w, &wr);
     OffsetRgn(cut, wr.left, wr.top);
   }
-  HRGN region = reinterpret_cast<Coverage *>(arg)->region;
-  int result = CombineRgn(region, region, cut, RGN_DIFF);
+  bool remaining = false;
+  for (HRGN region : *reinterpret_cast<std::vector<HRGN> *>(arg))
+    if (region && CombineRgn(region, region, cut, RGN_DIFF) != NULLREGION)
+      remaining = true;
   DeleteObject(cut);
-  return result != NULLREGION;
+  return remaining;
 }
 
 void startClock() {
@@ -1078,17 +1088,23 @@ void resumePlayer() {
   parked = false;
 }
 bool testVisible = GetEnvironmentVariableW(L"LITELY_TEST_VISIBLE", nullptr, 0) != 0;
-double uncoveredShare(HRGN region, const RECT &area) {
+double uncoveredShare(HRGN region, const RECT &area, const RECT &box, int type) {
+  auto pixels = [](const RECT &r) { return double(r.right - r.left) * (r.bottom - r.top); };
+  double whole = pixels(area);
+  if (whole <= 0)
+    return 1;
+  if (type == SIMPLEREGION)
+    return pixels(box) / whole;
   DWORD size = GetRegionData(region, 0, nullptr);
   std::vector<BYTE> data(size);
   if (!size || !GetRegionData(region, size, reinterpret_cast<RGNDATA *>(data.data())))
     return 1;
   auto &header = *reinterpret_cast<RGNDATA *>(data.data());
   auto rects = reinterpret_cast<const RECT *>(header.Buffer);
-  double open = 0, whole = double(area.right - area.left) * (area.bottom - area.top);
+  double open = 0;
   for (DWORD i = 0; i < header.rdh.nCount; i++)
-    open += double(rects[i].right - rects[i].left) * (rects[i].bottom - rects[i].top);
-  return whole > 0 ? open / whole : 1;
+    open += pixels(rects[i]);
+  return open / whole;
 }
 void visibility() {
   if (probe)
@@ -1125,18 +1141,24 @@ void visibility() {
     return;
   }
   bool any = false;
+  // Query each top-level window once, keeping a separate uncovered region per monitor.
+  std::vector<HRGN> regions;
+  regions.reserve(displays.size());
+  for (auto &d : displays)
+    regions.push_back(CreateRectRgnIndirect(&d.work));
+  if (!locked && !screenOff && !testVisible)
+    EnumWindows(subtractWindow, reinterpret_cast<LPARAM>(&regions));
+  size_t index = 0;
   for (auto &d : displays) {
-    Coverage c{CreateRectRgnIndirect(&d.work)};
-    if (!locked && !screenOff && c.region && !testVisible)
-      EnumWindows(subtractWindow, reinterpret_cast<LPARAM>(&c));
+    HRGN region = regions[index++];
     RECT box{};
     bool wasVisible = d.visible;
-    d.visible = !locked && !screenOff &&
-                (!c.region || GetRgnBox(c.region, &box) != NULLREGION);
-    d.playing = d.visible && (coverPercent == 100 || !c.region ||
-                              uncoveredShare(c.region, d.work) > (100 - coverPercent) / 100.0);
-    if (c.region)
-      DeleteObject(c.region);
+    int type = region && !locked && !screenOff ? GetRgnBox(region, &box) : ERROR;
+    d.visible = !locked && !screenOff && type != NULLREGION;
+    d.playing = d.visible && (coverPercent == 100 || !region ||
+                              uncoveredShare(region, d.work, box, type) > (100 - coverPercent) / 100.0);
+    if (region)
+      DeleteObject(region);
     any |= d.playing;
     if (d.window && presented && wasVisible != d.visible &&
         (displays.size() > 1 || d.visible))
@@ -1983,6 +2005,9 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int) {
   try {
     if (probe) {
       source = argv[2];
+      wchar_t startMs[16]{};
+      if (GetEnvironmentVariableW(L"LITELY_PROBE_START_MS", startMs, 16))
+        position = _wtoi(startMs) / 1000.0;
       report.open(argv[3]);
       snapshot = fs::path(argv[3]);
       snapshot += L".bmp";
@@ -2279,6 +2304,8 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int) {
         if (phase == 2 && frames >= firstFrames + 30) {
           report << L"resumed at " << playerTime() << std::endl;
           playerSeek(std::max(0.0, playerDuration() - 0.6));
+          if (leanActive)
+            report << L"seek decoder " << (directActive ? L"direct" : L"lean") << std::endl;
           phase = 3;
         }
         if (phase == 3 &&
