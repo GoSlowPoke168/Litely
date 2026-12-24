@@ -1830,6 +1830,43 @@ INT_PTR CALLBACK whatsNewProc(HWND w,UINT m,WPARAM a,LPARAM b){
   return FALSE;
 }
 constexpr UINT ShowWhatsNew=WM_APP+31;
+constexpr UINT_PTR OptimizeAfterUpdate=9;
+// A saved position can rule out direct decoding even when starting at zero works.
+bool canOptimizePlayback(){
+  if(!ready || !presented || !leanActive || directActive || !leanShown.sample || paused || covered ||
+     freezePending || source.empty() || playingFile!=source || directFailedFor==source ||
+     std::find(directRejected.begin(),directRejected.end(),source)==directRejected.end() ||
+     GetEnvironmentVariableW(L"LITELY_PIPELINE",nullptr,0))return false;
+  try{
+    ComPtr<ID3D11Texture2D> texture;
+    UINT index;
+    leanSurface(leanShown,texture,index);
+    D3D11_TEXTURE2D_DESC current{},candidate{};
+    texture->GetDesc(&current);
+    if(!directOpen(source,0))return false;
+    direct->surfaces->GetDesc(&candidate);
+    directClose();
+    auto pixels=[](const D3D11_TEXTURE2D_DESC &d){return UINT64(d.Width)*d.Height*d.ArraySize;};
+    return directWidth==width && directHeight==height && directRate==frameRate &&
+           directColorSpace==leanColorSpace && current.Format==candidate.Format && pixels(candidate)<pixels(current);
+  }catch(HRESULT){return false;}
+}
+INT_PTR CALLBACK optimizeProc(HWND w,UINT m,WPARAM a,LPARAM b){
+  if(m==WM_INITDIALOG){
+    DpiScope scale(GetDpiForWindow(w));
+    sizeDialog(w,440,192);
+    placeDip(w,IDCANCEL,156,136,120,32);
+    placeDip(w,IDOK,284,136,132,32);
+  }
+  if(auto result=dialogTheme(w,m,a,b,[](HWND,HDC dc){
+    paintText(dc,L"Use less video memory?",{24,20,416,48},18,cText,FW_SEMIBOLD);
+    paintText(dc,L"Restart your current wallpaper from the beginning with a lighter decoder. The video file, resolution and frame rate stay the same. Resuming later may switch decoders again.",
+              {24,56,416,132},14,cMuted,FW_NORMAL,DT_LEFT|DT_WORDBREAK);
+  }))return result;
+  if(m==WM_INITDIALOG){SetFocus(GetDlgItem(w,IDCANCEL));return FALSE;}
+  if(m==WM_COMMAND && (LOWORD(a)==IDOK || LOWORD(a)==IDCANCEL)){EndDialog(w,LOWORD(a));return TRUE;}
+  return FALSE;
+}
 void showWhatsNew(HWND owner){
   if(!whatsNewPending)return;
   whatsNewPending=false;
@@ -1839,6 +1876,18 @@ void showWhatsNew(HWND owner){
   whatsNew=readNotes(markdown);
   DialogBoxParam(instance,MAKEINTRESOURCE(320),owner,whatsNewProc,0);
   whatsNew.clear();
+  // The modal notes window can delay the first video frame until it closes.
+  if(ownVersion()==Version{1,2,0,0} && IsWindow(owner) && !paused && !source.empty())
+    SetTimer(owner,OptimizeAfterUpdate,1000,nullptr);
+}
+void offerOptimization(HWND owner){
+  if(!canOptimizePlayback())return;
+  const auto video=source;
+  const auto session=generation;
+  if(DialogBoxParam(instance,MAKEINTRESOURCE(330),owner,optimizeProc,0)==IDOK &&
+     IsWindow(owner) && session==generation && source==video && playingFile==video &&
+     ready && presented && !paused && !covered && !freezePending && !sourceMissing())
+    activateSource(video);
 }
 // The update banner at the right of the Library's top bar, in layout units; its buttons are child windows.
 struct Banner{bool shown=false;RECT pill{},icon{},text{},bar{},primary{},link{},cancel{};std::wstring label;const wchar_t *glyph=L"",*action=nullptr;COLORREF tint=0;};
@@ -2860,6 +2909,11 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       }
       break;
     case WM_TIMER:
+      if(a==OptimizeAfterUpdate){
+        KillTimer(w,OptimizeAfterUpdate);
+        offerOptimization(w);
+        return 0;
+      }
       if (a == 8) {
         auto now = Clock::now();
         double gap = settingsTarget - settingsOffset, step = 1 - std::exp(-std::chrono::duration<double, std::milli>(now - settingsTick).count() / 55);
