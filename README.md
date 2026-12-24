@@ -19,7 +19,7 @@
   <sub>Than Lively Wallpaper, playing the same 1080p 60 fps video on two 1080p monitors. <a href="#litely-vs-lively-wallpaper">See the comparison</a></sub>
 </p>
 
-https://github.com/user-attachments/assets/bdee54d9-53c9-42d8-a51f-e36938bdb25d
+https://github.com/user-attachments/assets/5c434273-64cc-44fc-bc9d-d38bb92af4aa
 
 Pick a video or GIF and Litely plays it behind your desktop icons, on every monitor. Your GPU does the decoding, playback stops whenever a window or game covers the desktop, and the whole app is one 1 MB program.
 
