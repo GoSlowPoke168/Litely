@@ -1831,41 +1831,160 @@ INT_PTR CALLBACK whatsNewProc(HWND w,UINT m,WPARAM a,LPARAM b){
 }
 constexpr UINT ShowWhatsNew=WM_APP+31;
 constexpr UINT_PTR OptimizeAfterUpdate=9;
-// A saved position can rule out direct decoding even when starting at zero works.
-bool canOptimizePlayback(){
-  if(!ready || !presented || !leanActive || directActive || !leanShown.sample || paused || covered ||
-     freezePending || source.empty() || playingFile!=source || directFailedFor==source ||
-     std::find(directRejected.begin(),directRejected.end(),source)==directRejected.end() ||
-     GetEnvironmentVariableW(L"LITELY_PIPELINE",nullptr,0))return false;
+
+struct LibraryOptimization {
+  struct Item { fs::path video,copy; };
+  std::vector<Item> candidates;
+  std::vector<fs::path> pending;
+  Transcode job;
+  HelperConversion helper;
+  size_t next=0,added=0;
+  bool converting=false,complete=false;
+};
+std::unique_ptr<LibraryOptimization> scan;
+
+fs::path optimizationTarget(const fs::path &video){
+  std::error_code error;
+  if(isPlaybackCopy(video) || lowestCopy(video) || PathIsNetworkPathW(video.c_str()) ||
+     !fs::is_regular_file(video,error))return {};
   try{
-    ComPtr<ID3D11Texture2D> texture;
-    UINT index;
-    leanSurface(leanShown,texture,index);
-    D3D11_TEXTURE2D_DESC current{},candidate{};
-    texture->GetDesc(&current);
-    if(!directOpen(source,0))return false;
-    direct->surfaces->GetDesc(&candidate);
-    directClose();
-    auto pixels=[](const D3D11_TEXTURE2D_DESC &d){return UINT64(d.Width)*d.Height*d.ArraySize;};
-    return directWidth==width && directHeight==height && directRate==frameRate &&
-           directColorSpace==leanColorSpace && current.Format==candidate.Format && pixels(candidate)<pixels(current);
-  }catch(HRESULT){return false;}
+    auto path=copyDirectory(video)/(video.stem().wstring()+L"-original-lowmem.mp4");
+    if(fs::exists(path,error) || error || fs::exists(path.wstring()+L".part",error) || error)return {};
+    return path;
+  }catch(const fs::filesystem_error &){return {};}
+}
+void stopLibraryScan(HWND w){
+  KillTimer(w,OptimizeAfterUpdate);
+  if(scan && scan->helper.process){
+    TerminateProcess(scan->helper.process,1);
+    helperStop(scan->helper,scan->job,true);
+  }
+  scan.reset();
+}
+void paintOptimization(HWND w,HDC dc){
+  auto &batch=*reinterpret_cast<LibraryOptimization*>(GetWindowLongPtr(w,DWLP_USER));
+  auto count=std::to_wstring(batch.candidates.size());
+  std::wstring title=batch.candidates.size()==1?L"1 wallpaper can use less GPU memory":count+L" wallpapers can use less GPU memory";
+  std::wstring detail=L"Add Lowest memory copies to your Library. Your originals and current playback stay unchanged. Copies use extra disk space and may soften fine detail. Select a copy to use it.";
+  if(batch.complete){
+    title=std::to_wstring(batch.added)+L" of "+count+L" added to your Library";
+    detail=batch.added?L"Select a Lowest memory copy to use it. Your original wallpapers are still available.":L"Your Library is unchanged.";
+    if(batch.added<batch.next)detail+=L" Files that could not be converted or verified were skipped.";
+  }else if(batch.converting && batch.helper.shared){
+    title=L"Optimizing "+std::to_wstring(batch.next)+L" of "+count;
+    auto progress=batch.helper.shared->percent;
+    detail=displayName(batch.job.source)+(progress>=0?L"  ·  "+std::to_wstring(progress)+L"%":L"");
+  }
+  paintText(dc,title,{24,16,436,48},18,cText,FW_SEMIBOLD);
+  paintText(dc,detail,{24,56,436,144},14,cMuted,FW_NORMAL,DT_LEFT|DT_WORDBREAK|DT_END_ELLIPSIS);
+}
+void nextOptimization(HWND w,LibraryOptimization &batch){
+  while(batch.next<batch.candidates.size()){
+    auto &item=batch.candidates[batch.next++];
+    if(optimizationTarget(item.video)!=item.copy)continue;
+    batch.job.source=item.video;
+    batch.job.destination=item.copy;
+    batch.job.lowest=batch.job.verifySavings=true;
+    if(helperStart(batch.helper,batch.job)){
+      InvalidateRect(w,nullptr,FALSE);
+      return;
+    }
+  }
+  KillTimer(w,1);
+  batch.converting=false;
+  batch.complete=true;
+  ShowWindow(GetDlgItem(w,IDCANCEL),SW_HIDE);
+  SetDlgItemText(w,IDOK,L"Done");
+  EnableWindow(GetDlgItem(w,IDOK),TRUE);
+  SetFocus(GetDlgItem(w,IDOK));
+  SetWindowText(w,L"Optimization complete");
+  InvalidateRect(w,nullptr,FALSE);
 }
 INT_PTR CALLBACK optimizeProc(HWND w,UINT m,WPARAM a,LPARAM b){
   if(m==WM_INITDIALOG){
+    SetWindowLongPtr(w,DWLP_USER,b);
     DpiScope scale(GetDpiForWindow(w));
-    sizeDialog(w,440,192);
-    placeDip(w,IDCANCEL,156,136,120,32);
-    placeDip(w,IDOK,284,136,132,32);
+    sizeDialog(w,460,204);
+    placeDip(w,IDCANCEL,176,148,120,32);
+    placeDip(w,IDOK,304,148,132,32);
+    SetDlgItemText(w,IDOK,reinterpret_cast<LibraryOptimization*>(b)->candidates.size()==1?L"Optimize now":L"Optimize all");
   }
-  if(auto result=dialogTheme(w,m,a,b,[](HWND,HDC dc){
-    paintText(dc,L"Use less video memory?",{24,20,416,48},18,cText,FW_SEMIBOLD);
-    paintText(dc,L"Restart your current wallpaper from the beginning with a lighter decoder. The video file, resolution and frame rate stay the same. Resuming later may switch decoders again.",
-              {24,56,416,132},14,cMuted,FW_NORMAL,DT_LEFT|DT_WORDBREAK);
-  }))return result;
+  auto batch=reinterpret_cast<LibraryOptimization*>(GetWindowLongPtr(w,DWLP_USER));
+  if(!batch)return FALSE;
+  if(auto result=dialogTheme(w,m,a,b,paintOptimization))return result;
   if(m==WM_INITDIALOG){SetFocus(GetDlgItem(w,IDCANCEL));return FALSE;}
-  if(m==WM_COMMAND && (LOWORD(a)==IDOK || LOWORD(a)==IDCANCEL)){EndDialog(w,LOWORD(a));return TRUE;}
+  if(m==WM_CLOSE || (m==WM_COMMAND && LOWORD(a)==IDCANCEL)){
+    EndDialog(w,IDCANCEL);return TRUE;
+  }
+  if(m==WM_DESTROY && batch->helper.process){
+    if(!helperStop(batch->helper,batch->job,true))
+      DeleteFileW(batch->job.destination.c_str());
+    DeleteFileW((batch->job.destination.wstring()+L".part").c_str());
+  }
+  if(m==WM_COMMAND && LOWORD(a)==IDOK && !batch->converting){
+    if(batch->complete){EndDialog(w,IDOK);return TRUE;}
+    EnableWindow(GetDlgItem(w,IDOK),FALSE);
+    SetDlgItemText(w,IDCANCEL,L"Stop");
+    batch->converting=true;
+    SetTimer(w,1,200,nullptr);
+    nextOptimization(w,*batch);
+    return TRUE;
+  }
+  if(m==WM_TIMER && a==1 && batch->helper.process){
+    if(WaitForSingleObject(batch->helper.process,0)==WAIT_OBJECT_0){
+      auto &job=batch->job;
+      if(!helperStop(batch->helper,job,false)){
+        auto size=libraryFiles.size();
+        try{
+          auto key=posterPath(job.destination).stem().wstring();
+          auto name=displayName(job.source)+L" (Lowest memory)";
+          addLibrary(job.destination);
+          // The Library can repaint behind the progress dialog before fillList runs.
+          rowImages.resize(libraryFiles.size());
+          videoDetails.resize(libraryFiles.size());
+          saveLibrary();
+          WritePrivateProfileString(L"names",key.c_str(),name.c_str(),namesFile().c_str());
+          ++batch->added;
+        }catch(...){
+          libraryFiles.resize(size);
+          rowImages.resize(size);
+          videoDetails.resize(size);
+          DeleteFileW(job.destination.c_str());
+        }
+      }
+      nextOptimization(w,*batch);
+    }else InvalidateRect(w,nullptr,FALSE);
+    return TRUE;
+  }
   return FALSE;
+}
+void scanLibrary(HWND owner){
+  if(!scan)return;
+  auto &s=*scan;
+  if(s.helper.process){
+    if(WaitForSingleObject(s.helper.process,0)!=WAIT_OBJECT_0)return;
+    if(!helperStop(s.helper,s.job,false))s.candidates.push_back({s.job.source,s.job.destination});
+  }
+  while(!s.pending.empty()){
+    auto video=s.pending.back();
+    s.pending.pop_back();
+    auto path=optimizationTarget(video);
+    if(path.empty())continue;
+    s.job.source=video;
+    s.job.destination=path;
+    if(helperStart(s.helper,s.job,true))return;
+  }
+  if(!IsWindowEnabled(owner))return;
+  KillTimer(owner,OptimizeAfterUpdate);
+  auto batch=std::move(scan);
+  auto &items=batch->candidates;
+  items.erase(std::remove_if(items.begin(),items.end(),[](const auto &item){
+    return std::find(libraryFiles.begin(),libraryFiles.end(),item.video)==libraryFiles.end() ||
+           optimizationTarget(item.video)!=item.copy;
+  }),items.end());
+  if(items.empty())return;
+  DialogBoxParam(instance,MAKEINTRESOURCE(330),owner,optimizeProc,(LPARAM)batch.get());
+  if(batch->added && IsWindow(owner))fillList();
 }
 void showWhatsNew(HWND owner){
   if(!whatsNewPending)return;
@@ -1876,18 +1995,11 @@ void showWhatsNew(HWND owner){
   whatsNew=readNotes(markdown);
   DialogBoxParam(instance,MAKEINTRESOURCE(320),owner,whatsNewProc,0);
   whatsNew.clear();
-  // The modal notes window can delay the first video frame until it closes.
-  if(ownVersion()==Version{1,2,0,0} && IsWindow(owner) && !paused && !source.empty())
-    SetTimer(owner,OptimizeAfterUpdate,1000,nullptr);
-}
-void offerOptimization(HWND owner){
-  if(!canOptimizePlayback())return;
-  const auto video=source;
-  const auto session=generation;
-  if(DialogBoxParam(instance,MAKEINTRESOURCE(330),owner,optimizeProc,0)==IDOK &&
-     IsWindow(owner) && session==generation && source==video && playingFile==video &&
-     ready && presented && !paused && !covered && !freezePending && !sourceMissing())
-    activateSource(video);
+  if(ownVersion()!=Version{1,2,0,0} || !IsWindow(owner) || libraryFiles.empty() ||
+     GetEnvironmentVariableW(L"LITELY_PIPELINE",nullptr,0))return;
+  scan=std::make_unique<LibraryOptimization>();
+  scan->pending.assign(libraryFiles.rbegin(),libraryFiles.rend());
+  SetTimer(owner,OptimizeAfterUpdate,150,nullptr);
 }
 // The update banner at the right of the Library's top bar, in layout units; its buttons are child windows.
 struct Banner{bool shown=false;RECT pill{},icon{},text{},bar{},primary{},link{},cancel{};std::wstring label;const wchar_t *glyph=L"",*action=nullptr;COLORREF tint=0;};
@@ -2910,8 +3022,7 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       break;
     case WM_TIMER:
       if(a==OptimizeAfterUpdate){
-        KillTimer(w,OptimizeAfterUpdate);
-        offerOptimization(w);
+        scanLibrary(w);
         return 0;
       }
       if (a == 8) {
@@ -3551,6 +3662,7 @@ LRESULT CALLBACK libraryProc(HWND w, UINT message, WPARAM a, LPARAM b) {
       return 0;
     }
     case WM_DESTROY:
+      stopLibraryScan(w);
       ++previewRequest;
       hoveredRow=-1;
       libraryFiles.clear();

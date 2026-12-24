@@ -1307,6 +1307,38 @@ void selectFile() {
   }
   activateSource(path);
 }
+// Runs only in an isolated helper. Opening a decoder here cannot replace the live wallpaper.
+bool smallerPlaybackCopy(const fs::path &original, const fs::path &copy = {}) {
+  try {
+    createDevice();
+    if (!directOpen(original, 0))
+      return false;
+    const auto w = directWidth, h = directHeight;
+    const auto rate = directRate;
+    const auto color = directColorSpace;
+    const auto sampleCount = direct->samples.size();
+    D3D11_TEXTURE2D_DESC before{}, after{};
+    direct->surfaces->GetDesc(&before);
+    // The lowest-memory encoder targets two surfaces and rounds rates to thousandths.
+    bool eligible = before.ArraySize > 2 && !(w % 2 || h % 2) &&
+                    UINT64(direct->timescale) * 1000 % direct->delta == 0;
+    directClose();
+    if (!eligible || copy.empty())
+      return eligible;
+    if (!directOpen(copy, 0))
+      return false;
+    direct->surfaces->GetDesc(&after);
+    bool smaller = w == directWidth && h == directHeight && rate == directRate &&
+                   color == directColorSpace && sampleCount == direct->samples.size() &&
+                   UINT64(after.Width) * after.Height * after.ArraySize <
+                       UINT64(before.Width) * before.Height * before.ArraySize;
+    directClose();
+    return smaller;
+  } catch (...) {
+    directClose();
+    return false;
+  }
+}
 #include "transcode.h"
 #include "update.h"
 #include "library_ui.h"
@@ -1963,6 +1995,8 @@ int WINAPI wWinMain(HINSTANCE app, HINSTANCE, PWSTR, int) {
   bool reopenLibrary = argc == 2 && !wcscmp(argv[1], L"--library");
   bool opened = argc == 2 && !startup && !reopenLibrary;
   // --convert source destination height cap(0|1) lowest(0|1) [shared block]: imports, the battery copy and tests; exits 0 when the copy was made, else the error.
+  if (argc == 3 && !wcscmp(argv[1], L"--inspect-playback"))
+    return smallerPlaybackCopy(argv[2]) ? 0 : 1;
   if ((argc == 7 || argc == 8) && !wcscmp(argv[1], L"--convert")) {
     Transcode copy;
     copy.source = argv[2];
