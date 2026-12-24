@@ -111,13 +111,17 @@ try {
                 if ([DirectStills]::MaxDifference("$($run.Report).first.bmp", "$($control.Report).first.bmp") -gt 1) {
                     $failures += "First frame differs with $label"
                 }
-                if ($run.BeforePause -eq $control.BeforePause) {
-                    $difference = [DirectStills]::MaxDifference("$($run.Report).bmp", "$($control.Report).bmp")
-                    "Weighted frame max channel difference $difference"
-                    if ($difference -gt 1) { $failures += 'Weighted prediction differs from lean' }
-                } else {
-                    'Skipped weighted still comparison because the probes paused at different frames'
+                $suffix = '.bmp'
+                if ($run.BeforePause -ne $control.BeforePause) {
+                    # Wall-clock pauses can land on different frames. Compare the same point in the fade.
+                    $run = Invoke-Probe $file @{ LITELY_PROBE_START_MS = '399'; LITELY_PROBE_SECONDS = '4' }
+                    $control = Invoke-Probe $file @{ LITELY_PROBE_START_MS = '399'; LITELY_PROBE_SECONDS = '4'; LITELY_PIPELINE = 'lean' }
+                    if ($run.Pipeline -ne 'direct' -or $control.Pipeline -ne 'lean') { throw "Wrong decoder after seek with $label" }
+                    $suffix = '.first.bmp'
                 }
+                $difference = [DirectStills]::MaxDifference("$($run.Report)$suffix", "$($control.Report)$suffix")
+                "Weighted frame max channel difference $difference"
+                if ($difference -gt 1) { $failures += 'Weighted prediction differs from lean' }
             }
         }
     }
