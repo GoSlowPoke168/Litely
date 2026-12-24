@@ -4,7 +4,7 @@ param([switch]$Full, [string]$Clip = (Join-Path $PSScriptRoot '..\build\wallpape
 $clip = (Get-Item -LiteralPath $Clip).FullName
 $tests = [ordered]@{ 'Test-CoverThreshold' = @(); 'Test-Visibility' = @($clip); 'Test-Stress' = @(); 'Test-BatterySwitch' = @(); 'Test-Playback' = @($clip) }
 # Benchmarks and conversions: slower, for before a release.
-if ($Full) { $tests += [ordered]@{ 'Test-BatteryCopy' = @(); 'Test-Direct' = @(); 'Test-Savings' = @() } }
+if ($Full) { $tests += [ordered]@{ 'Test-BatteryCopy' = @(); 'Test-Direct' = @('-References'); 'Test-Savings' = @() } }
 $running = @(Get-Process Litely -ErrorAction SilentlyContinue | % Path | Sort-Object -Unique)
 Get-Process Litely -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep 1

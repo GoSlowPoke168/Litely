@@ -172,7 +172,6 @@ void leanDecode(fs::path file, double start, unsigned id, ComPtr<IMFDXGIDeviceMa
           PROPVARIANT to{};
           to.vt = VT_I8;
           check(reader->SetCurrentPosition(GUID_NULL, to));
-          from = 0;
         } else if (packet) {
           ++fed;
           // A stream the decoder swallows without ever producing a frame.
@@ -194,9 +193,11 @@ void leanDecode(fs::path file, double start, unsigned id, ComPtr<IMFDXGIDeviceMa
         from = 0;
         if (wraps)
           --wraps;
-      } else if (ts < from)
-        continue;
+      }
+      // The reader can loop while the decoder still holds frames from before the seek.
       last = ts;
+      if (ts < from)
+        continue;
       LeanFrame frame;
       frame.sample = sample;
       frame.pts = ts;
