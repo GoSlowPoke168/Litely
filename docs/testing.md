@@ -1,6 +1,6 @@
 # Testing
 
-`tests\Test-OptimizePlayback.ps1` checks the one-time 1.2.0 in-app upgrade prompt with a temporary profile. Exit Litely first. The default 1080p60 fixture needs a GPU whose direct decoder uses fewer NV12 buffer pixels than the standard decoder. Verify Optimize now restarts the original on the lowest-memory decoder and Maybe later leaves playback alone. The script also covers relaunch, an already-direct video, pause and forced lean playback.
+`tests\Test-OptimizePlayback.ps1` checks the one-time 1.2.0 in-app upgrade prompt with a temporary Library. Exit Litely first. Use a GPU that supports direct decoding of both default originals. The script exercises an unsupported file, duplicate entries, Maybe later, forced lean playback, stopping conversion, optimizing two videos while paused, relaunching and skipping existing copies. It checks that both originals stay in the Library with unchanged hashes.
 
 `tests\Run-Tests.ps1` runs the quick tests one after another and prints a pass/fail and time table; `-Full` adds the conversion and benchmark tests (`Test-BatteryCopy`, `Test-Direct`, `Test-Savings`). It stops a running Litely and starts it again afterwards.
 

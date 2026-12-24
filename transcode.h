@@ -10,7 +10,7 @@ constexpr DWORD transcodeVideo = DWORD(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
 struct Transcode {
   fs::path source, destination;
   int limit = 0;
-  bool cap = false, lowest = false;
+  bool cap = false, lowest = false, verifySavings = false;
   std::atomic<bool> cancel{false};
   std::atomic<int> percent{-1};
   HANDLE thread = nullptr;
@@ -453,9 +453,11 @@ DWORD WINAPI transcodeThread(void *argument) {
     std::error_code ignored;
     fs::create_directories(t.destination.parent_path(), ignored);
     result = transcodeRun(t, temp);
+    if (SUCCEEDED(result) && t.verifySavings && !smallerPlaybackCopy(t.source, temp))
+      result = E_FAIL;
     MFShutdown();
   }
-  if (SUCCEEDED(result) && !MoveFileExW(temp.c_str(), t.destination.c_str(), MOVEFILE_REPLACE_EXISTING))
+  if (SUCCEEDED(result) && !MoveFileExW(temp.c_str(), t.destination.c_str(), t.verifySavings ? 0 : MOVEFILE_REPLACE_EXISTING))
     result = E_FAIL;
   if (FAILED(result))
     DeleteFileW(temp.c_str());
@@ -492,6 +494,7 @@ DWORD transcodeStop(Transcode &t, bool cancel) {
 // The two share this block: progress from the helper, cancel from the Library, and the result at the end.
 struct SharedConversion {
   volatile LONG percent, cancel, decoded;
+  BOOL verifySavings;
   HRESULT error;
   GUID codec;
 };
@@ -503,6 +506,7 @@ struct HelperConversion {
 int convertShared(Transcode &t, const wchar_t *name) {
   HANDLE map = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name);
   auto *shared = map ? static_cast<SharedConversion *>(MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(SharedConversion))) : nullptr;
+  t.verifySavings = shared && shared->verifySavings;
   if (!shared || !transcodeStart(t, THREAD_PRIORITY_NORMAL)) {
     if (shared)
       UnmapViewOfFile(shared);
@@ -523,7 +527,7 @@ int convertShared(Transcode &t, const wchar_t *name) {
   CloseHandle(map);
   return code ? int(t.error) : 0;
 }
-bool helperStart(HelperConversion &h, const Transcode &t) {
+bool helperStart(HelperConversion &h, const Transcode &t, bool inspect = false) {
   static LONG started = 0;
   wchar_t name[64];
   swprintf_s(name, L"Local\\LitelyConvert-%lu-%ld", GetCurrentProcessId(), InterlockedIncrement(&started));
@@ -535,8 +539,11 @@ bool helperStart(HelperConversion &h, const Transcode &t) {
   bool ok = h.shared && GetModuleFileNameW(nullptr, exe, 32768);
   if (ok) {
     h.shared->percent = -1;
+    h.shared->verifySavings = t.verifySavings;
     std::wstring line = L"\"" + std::wstring(exe) + L"\" --convert \"" + t.source.wstring() + L"\" \"" + t.destination.wstring() + L"\" " +
                         std::to_wstring(t.limit) + (t.cap ? L" 1" : L" 0") + (t.lowest ? L" 1 " : L" 0 ") + name;
+    if (inspect)
+      line = L"\"" + std::wstring(exe) + L"\" --inspect-playback \"" + t.source.wstring() + L"\"";
     ok = CreateProcessW(exe, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &start, &child) != 0;
   }
   if (!ok) {

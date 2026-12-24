@@ -1,4 +1,4 @@
-# Requires a GPU that can use fewer direct surfaces for the default long-GOP fixture.
+# Run with a GPU that supports direct playback of the two default originals.
 param([string]$Clip = (Join-Path $PSScriptRoot '..\build\wallpapers\hoshimi-miyabi-1080p.mp4'))
 $ErrorActionPreference = 'Stop'
 $exe = (Resolve-Path "$PSScriptRoot\..\build\Litely.exe").Path
@@ -31,13 +31,23 @@ $start.Environment['LITELY_TEST_VISIBLE'] = '1'
 $folder = New-Item -ItemType Directory (Join-Path $root 'Litely')
 $ini = Join-Path $folder 'settings.ini'
 try {
-    foreach ($case in 'accept','relaunch','decline','direct','paused','forced') {
-        $time = if ($case -eq 'direct') { 0 } else { 2 }
-        $paused = [int]($case -eq 'paused')
+    $other = (Resolve-Path "$PSScriptRoot\..\build\wallpapers\furina-in-the-void4k-1080p.mp4").Path
+    $library = Join-Path $folder 'library.txt'
+    $bad = Join-Path $root 'unsupported.mp4'
+    'bad' | Set-Content $bad
+    $originals = @($clip,$other)
+    $before = (Get-FileHash -LiteralPath $originals).Hash
+    foreach ($case in 'empty','decline','forced','stop','accept','relaunch','existing') {
+        $paused = [int]($case -in 'accept','relaunch')
+        $active = if ($case -eq 'empty') { '' } else { $clip }
+        if ($case -notin 'relaunch','existing') {
+            $items = if ($case -eq 'empty') { @($bad) } else { @($clip,$other,$bad,$clip) }
+            $items | Set-Content $library -Encoding Unicode
+        }
         [void]$start.Environment.Remove('LITELY_PIPELINE')
         if ($case -eq 'forced') { $start.Environment['LITELY_PIPELINE'] = 'lean' }
         if ($case -ne 'relaunch') {
-            @('[wallpaper]',"file=$clip","time=$time","paused=$paused",'[update]','check=0','installing=1.2.0') |
+            @('[wallpaper]',"file=$active","time=2","paused=$paused",'[update]','check=0','installing=1.2.0') |
                 Set-Content $ini -Encoding Unicode
             '## New' | Set-Content (Join-Path $folder 'whats-new.txt') -Encoding Ascii
         }
@@ -51,18 +61,43 @@ try {
             }
             if (!$window -or [bool]$notes -ne ($case -ne 'relaunch')) { throw "Unexpected update state for $case" }
             if ($notes) { [UpdatePrompt]::Click($notes, 1) }
-            Start-Sleep -Seconds 3
-            $offer = [UpdatePrompt]::Find($app.Id, 'Optimize playback')
-            if ([bool]$offer -ne ($case -in 'accept','decline')) { throw "Unexpected prompt for $case" }
+            $expect = $case -in 'accept','decline','stop'
+            for ($i=0; $i -lt $(if ($expect) { 150 } else { 40 }); $i++) {
+                Start-Sleep -Milliseconds 100
+                $offer = [UpdatePrompt]::Find($app.Id, 'Optimize playback')
+                if ($offer) { break }
+            }
+            if ([bool]$offer -ne $expect) { throw "Unexpected prompt for $case" }
             if ($offer) {
-                [UpdatePrompt]::Click($offer, $(if ($case -eq 'accept') { 1 } else { 2 }))
+                [UpdatePrompt]::Click($offer, $(if ($case -eq 'decline') { 2 } else { 1 }))
+                if ($case -eq 'stop') {
+                    Start-Sleep -Milliseconds 150
+                    [UpdatePrompt]::Click($offer, 2)
+                }
+                if ($case -eq 'accept') {
+                    for ($i=0; $i -lt 600; $i++) {
+                        Start-Sleep -Milliseconds 200
+                        $done = [UpdatePrompt]::Find($app.Id, 'Optimization complete')
+                        if ($done) { break }
+                    }
+                    if (!$done) { throw 'No completion notice' }
+                    [UpdatePrompt]::Click($done, 1)
+                }
                 Start-Sleep -Seconds 1
             }
-            if ($app.HasExited -or [UpdatePrompt]::Find($app.Id, 'Optimize playback')) { throw "Bad dismissal for $case" }
+            if ($app.HasExited) { throw "Unexpected exit for $case ($($app.ExitCode))" }
+            if ([UpdatePrompt]::Find($app.Id, 'Optimize playback') -or [UpdatePrompt]::Find($app.Id, 'Optimization complete')) { throw "Bad dismissal for $case" }
             [UpdatePrompt]::Click($window, 0)
             if (!$app.WaitForExit(5000) -or $app.ExitCode) { throw "Bad exit for $case" }
             $settings = Get-Content $ini
-            if ($settings -notcontains "file=$clip" -or $settings -notcontains "paused=$paused") { throw "Wallpaper changed for $case" }
+            if ($settings -notcontains "file=$active" -or $settings -notcontains "paused=$paused") { throw "Wallpaper changed for $case" }
+            $saved = Get-Content $library
+            $copies = @($saved | Where-Object { $_ -like '*-original-lowmem.mp4' })
+            $wanted = if ($case -in 'accept','relaunch','existing') { 2 } else { 0 }
+            if ($copies.Count -ne $wanted -or ($copies | Where-Object { !(Test-Path -LiteralPath $_) })) { throw "Wrong copies for $case" }
+            if ($case -ne 'empty' -and ($originals | Where-Object { $_ -notin $saved })) { throw 'Original removed' }
+            if (Get-ChildItem $folder -Recurse -Filter '*.part') { throw "Partial file after $case" }
+            if (Compare-Object $before (Get-FileHash -LiteralPath $originals).Hash) { throw 'Original changed' }
             "PASS $case"
         } finally { if (!$app.HasExited) { $app.Kill(); $app.WaitForExit() } }
     }
