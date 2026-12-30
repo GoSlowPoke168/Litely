@@ -648,7 +648,10 @@ void placeDip(HWND dialog,int id,int x,int y,int span,int tall){
 void sizeDialog(HWND dialog,int clientWidth,int clientHeight){
   RECT frame{0,0,px(clientWidth),px(clientHeight)};
   AdjustWindowRectExForDpi(&frame,GetWindowLong(dialog,GWL_STYLE),FALSE,GetWindowLong(dialog,GWL_EXSTYLE),libraryDpi);
-  RECT owner;GetWindowRect(GetParent(dialog),&owner);
+  RECT owner;
+  // The tray opens dialogs from a hidden window. Staying on this monitor keeps the scale the caller lays out with.
+  if(IsWindowVisible(GetParent(dialog)))GetWindowRect(GetParent(dialog),&owner);
+  else{MONITORINFO monitor{sizeof monitor};GetMonitorInfo(MonitorFromWindow(dialog,MONITOR_DEFAULTTOPRIMARY),&monitor);owner=monitor.rcWork;}
   int w=frame.right-frame.left,h=frame.bottom-frame.top;
   SetWindowPos(dialog,nullptr,(owner.left+owner.right-w)/2,(owner.top+owner.bottom-h)/2,w,h,SWP_NOZORDER|SWP_NOACTIVATE);
 }
