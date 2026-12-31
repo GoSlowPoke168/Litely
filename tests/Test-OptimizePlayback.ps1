@@ -3,6 +3,7 @@ param([string]$Clip = (Join-Path $PSScriptRoot '..\build\wallpapers\hoshimi-miya
 $ErrorActionPreference = 'Stop'
 $exe = (Resolve-Path "$PSScriptRoot\..\build\Litely.exe").Path
 $clip = (Resolve-Path -LiteralPath $Clip).Path
+$version = (Get-Item $exe).VersionInfo.ProductVersion
 if (Get-Process Litely -ErrorAction SilentlyContinue) { throw 'Exit Litely before this test.' }
 Add-Type @'
 using System;
@@ -37,7 +38,7 @@ try {
     'bad' | Set-Content $bad
     $originals = @($clip,$other)
     $before = (Get-FileHash -LiteralPath $originals).Hash
-    foreach ($case in 'empty','decline','forced','stop','accept','relaunch','existing') {
+    foreach ($case in 'empty','updated','decline','forced','stop','accept','relaunch','existing') {
         $paused = [int]($case -in 'accept','relaunch')
         $active = if ($case -eq 'empty') { '' } else { $clip }
         if ($case -notin 'relaunch','existing') {
@@ -47,7 +48,7 @@ try {
         [void]$start.Environment.Remove('LITELY_PIPELINE')
         if ($case -eq 'forced') { $start.Environment['LITELY_PIPELINE'] = 'lean' }
         if ($case -ne 'relaunch') {
-            @('[wallpaper]',"file=$active","time=2","paused=$paused",'[update]','check=0','installing=1.2.0') |
+            @('[wallpaper]',"file=$active","time=2","paused=$paused",'[update]','check=0',"installing=$version","from=$(if ($case -eq 'updated') { '1.2.0.0' } else { '1.1.0.0' })") |
                 Set-Content $ini -Encoding Unicode
             '## New' | Set-Content (Join-Path $folder 'whats-new.txt') -Encoding Ascii
         }
@@ -73,6 +74,8 @@ try {
                 if ($case -eq 'stop') {
                     Start-Sleep -Milliseconds 150
                     [UpdatePrompt]::Click($offer, 2)
+                    # Closing waits up to 5 s for the converter to stop.
+                    for ($i=0; $i -lt 60 -and [UpdatePrompt]::Find($app.Id, 'Optimize playback'); $i++) { Start-Sleep -Milliseconds 100 }
                 }
                 if ($case -eq 'accept') {
                     for ($i=0; $i -lt 600; $i++) {

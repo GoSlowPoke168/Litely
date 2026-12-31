@@ -1998,7 +1998,11 @@ void showWhatsNew(HWND owner){
   whatsNew=readNotes(markdown);
   DialogBoxParam(instance,MAKEINTRESOURCE(320),owner,whatsNewProc,0);
   whatsNew.clear();
-  if(ownVersion()!=Version{1,2,0,0} || !IsWindow(owner) || libraryFiles.empty() ||
+  wchar_t from[32]{};
+  GetPrivateProfileStringW(L"update",L"from",L"",from,32,(folder/L"settings.ini").c_str());
+  std::string fromText;for(wchar_t *c=from;*c;c++)fromText+=char(*c);
+  Version before{};
+  if(!parseVersion(fromText,before) || !(Version{1,2,0,0}>before) || !IsWindow(owner) || libraryFiles.empty() ||
      GetEnvironmentVariableW(L"LITELY_PIPELINE",nullptr,0))return;
   scan=std::make_unique<LibraryOptimization>();
   scan->pending.assign(libraryFiles.rbegin(),libraryFiles.rend());

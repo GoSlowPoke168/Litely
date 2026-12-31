@@ -150,9 +150,14 @@ begin
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Previous: String;
 begin
   CloseLitely;
   WaitForLitely;
+  // Litely offers lower-memory copies only to people updating from before 1.2.0.
+  if GetVersionNumbersString(ExpandConstant('{app}\Litely.exe'), Previous) then
+    SetIniString('update', 'from', Previous, ExpandConstant('{localappdata}\{#DirName}\settings.ini'));
   Result := '';
 end;
 
