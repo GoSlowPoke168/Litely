@@ -14,7 +14,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/RAM-87%25%20less-2EA043?style=for-the-badge" alt="87% less RAM">
   <img src="https://img.shields.io/badge/Video%20memory-87%25%20less-2EA043?style=for-the-badge" alt="87% less video memory">
-  <img src="https://img.shields.io/badge/CPU-67%25%20less-2EA043?style=for-the-badge" alt="67% less CPU">
+  <img src="https://img.shields.io/badge/CPU-71%25%20less-2EA043?style=for-the-badge" alt="71% less CPU">
   <br>
   <sub>Than Lively Wallpaper, playing the same 1080p 60 fps video on two 1080p monitors. <a href="#litely-vs-lively-wallpaper">See the comparison</a></sub>
 </p>
@@ -35,7 +35,7 @@ Pick a video or GIF and Litely plays it behind your desktop icons, on every moni
 Blossom Island, a 1080p 60 fps sample that comes with Litely, as the wallpaper on two 1080p monitors. Shorter bars are better.
 
 <p align="center">
-  <img src="assets/readme/comparison.svg" alt="Litely uses 67% less CPU, 87% less RAM and 87% less video memory than Lively Wallpaper" width="820">
+  <img src="assets/readme/comparison.svg" alt="Litely uses 70.6% less CPU, 86.5% less RAM and 86.6% less video memory than Lively Wallpaper" width="820">
 </p>
 
 Litely decodes the video once for all monitors and draws it straight to the desktop. Lively runs a separate player for each monitor.
@@ -45,18 +45,18 @@ Litely decodes the video once for all monitors and draws it straight to the desk
 
 | Video | App | CPU (one core) | RAM | Video memory |
 | --- | --- | --- | --- | --- |
-| Blossom Island (sample) · 1080p 60 fps | Lively Wallpaper | 23.6% | 307 MiB | 378 MiB |
-|  | Litely | 7.9% $`\color{#3fb950}{\textsf{-67\%}}`$ | 39 MiB $`\color{#3fb950}{\textsf{-87\%}}`$ | 51 MiB $`\color{#3fb950}{\textsf{-87\%}}`$ |
-|  | Litely, Lowest memory | 5.7% $`\color{#3fb950}{\textsf{-76\%}}`$ | 32 MiB $`\color{#3fb950}{\textsf{-90\%}}`$ | 24 MiB $`\color{#3fb950}{\textsf{-94\%}}`$ |
-| Anime wallpaper · 1080p 60 fps | Lively Wallpaper | 22.5% | 320 MiB | 376 MiB |
-|  | Litely | 8.9% $`\color{#3fb950}{\textsf{-60\%}}`$ | 39 MiB $`\color{#3fb950}{\textsf{-88\%}}`$ | 51 MiB $`\color{#3fb950}{\textsf{-86\%}}`$ |
-|  | Litely, Lowest memory | 6.6% $`\color{#3fb950}{\textsf{-71\%}}`$ | 30 MiB $`\color{#3fb950}{\textsf{-91\%}}`$ | 24 MiB $`\color{#3fb950}{\textsf{-94\%}}`$ |
-| Anime wallpaper · 1440p 60 fps | Lively Wallpaper | 24.5% | 366 MiB | 581 MiB |
-|  | Litely | 9.5% $`\color{#3fb950}{\textsf{-61\%}}`$ | 61 MiB $`\color{#3fb950}{\textsf{-83\%}}`$ | 133 MiB $`\color{#3fb950}{\textsf{-77\%}}`$ |
-|  | Litely, Lowest memory | 6.3% $`\color{#3fb950}{\textsf{-74\%}}`$ | 46 MiB $`\color{#3fb950}{\textsf{-87\%}}`$ | 35 MiB $`\color{#3fb950}{\textsf{-94\%}}`$ |
-| Rainy Studio (sample) · 1080p 30 fps | Lively Wallpaper | 17.7% | 345 MiB | 375 MiB |
-|  | Litely | 5.1% $`\color{#3fb950}{\textsf{-71\%}}`$ | 36 MiB $`\color{#3fb950}{\textsf{-90\%}}`$ | 51 MiB $`\color{#3fb950}{\textsf{-86\%}}`$ |
-|  | Litely, Lowest memory | 3.5% $`\color{#3fb950}{\textsf{-80\%}}`$ | 30 MiB $`\color{#3fb950}{\textsf{-91\%}}`$ | 24 MiB $`\color{#3fb950}{\textsf{-94\%}}`$ |
+| Blossom Island (sample) · 1080p 60 fps | Lively Wallpaper | 17.48% | 304.35 MiB | 378.3 MiB |
+|  | Litely | 5.13% $`\color{#3fb950}{\textsf{-70.6\%}}`$ | 41.1 MiB $`\color{#3fb950}{\textsf{-86.5\%}}`$ | 50.8 MiB $`\color{#3fb950}{\textsf{-86.6\%}}`$ |
+|  | Litely, Lowest memory | 4.63% $`\color{#3fb950}{\textsf{-73.5\%}}`$ | 34.0 MiB $`\color{#3fb950}{\textsf{-88.8\%}}`$ | 23.9 MiB $`\color{#3fb950}{\textsf{-93.7\%}}`$ |
+| Anime wallpaper · 1080p 60 fps | Lively Wallpaper | 15.38% | 327.45 MiB | 375.7 MiB |
+|  | Litely | 5.45% $`\color{#3fb950}{\textsf{-64.6\%}}`$ | 36.35 MiB $`\color{#3fb950}{\textsf{-88.9\%}}`$ | 35.9 MiB $`\color{#3fb950}{\textsf{-90.4\%}}`$ |
+|  | Litely, Lowest memory | 3.27% $`\color{#3fb950}{\textsf{-78.7\%}}`$ | 31.45 MiB $`\color{#3fb950}{\textsf{-90.4\%}}`$ | 23.9 MiB $`\color{#3fb950}{\textsf{-93.6\%}}`$ |
+| Anime wallpaper · 1440p 60 fps | Lively Wallpaper | 20.48% | 372.2 MiB | 581.0 MiB |
+|  | Litely | 4.12% $`\color{#3fb950}{\textsf{-79.9\%}}`$ | 46.35 MiB $`\color{#3fb950}{\textsf{-87.5\%}}`$ | 56.4 MiB $`\color{#3fb950}{\textsf{-90.3\%}}`$ |
+|  | Litely, Lowest memory | 4.01% $`\color{#3fb950}{\textsf{-80.4\%}}`$ | 43.35 MiB $`\color{#3fb950}{\textsf{-88.4\%}}`$ | 35.2 MiB $`\color{#3fb950}{\textsf{-93.9\%}}`$ |
+| Rainy Studio (sample) · 1080p 30 fps | Lively Wallpaper | 9.96% | 339.25 MiB | 375.0 MiB |
+|  | Litely | 3.08% $`\color{#3fb950}{\textsf{-69.1\%}}`$ | 32.8 MiB $`\color{#3fb950}{\textsf{-90.3\%}}`$ | 50.8 MiB $`\color{#3fb950}{\textsf{-86.5\%}}`$ |
+|  | Litely, Lowest memory | 2.30% $`\color{#3fb950}{\textsf{-76.9\%}}`$ | 26.1 MiB $`\color{#3fb950}{\textsf{-92.3\%}}`$ | 23.9 MiB $`\color{#3fb950}{\textsf{-93.6\%}}`$ |
 
 Install size: Lively 396 MB, Litely 5.9 MB (the app itself is 1 MB; the rest is its uninstaller). [How this was measured](#how-this-was-measured)
 
@@ -146,14 +146,14 @@ Lively keeps its players loaded while paused. Litely releases its player and vid
 
 | Paused | CPU (one core) | RAM | Video memory |
 | --- | --- | --- | --- |
-| Lively Wallpaper | 0.4% | 296 MiB | 374 MiB |
-| Litely | 0.0% | 1.6 MiB $`\color{#3fb950}{\textsf{-99\%}}`$ | 0 MiB $`\color{#3fb950}{\textsf{-100\%}}`$ |
-| Litely, Lowest memory | 0.1% | 0.5 MiB $`\color{#3fb950}{\textsf{-99\%}}`$ | 0 MiB $`\color{#3fb950}{\textsf{-100\%}}`$ |
+| Lively Wallpaper | 0.22% | 278.2 MiB | 374.3 MiB |
+| Litely | 0.00% | 1.7 MiB $`\color{#3fb950}{\textsf{-99.4\%}}`$ | 0.0 MiB $`\color{#3fb950}{\textsf{-100.0\%}}`$ |
+| Litely, Lowest memory | 0.00% | 0.6 MiB $`\color{#3fb950}{\textsf{-99.8\%}}`$ | 0.0 MiB $`\color{#3fb950}{\textsf{-100.0\%}}`$ |
 
 ## How this was measured
 
-- December 17, 2026, on a laptop with Intel UHD Graphics driving its panel and an RTX 4060 driving an external monitor, both set to 1920 × 1080.
-- Every app was measured from outside the same way: CPU time, RAM and video memory, summed over all of each app's processes. RAM is private memory in use, as Task Manager's Memory column and Litely itself count it. Video memory is the GPU's dedicated memory, or its shared memory on a GPU where the app has none. Playing figures average two 20-second runs; paused figures are one 20-second run, read 30 seconds after pausing.
+- December 23–24, 2026. Litely 1.2.0 on a laptop with Intel UHD Graphics driving its panel and an RTX 4060 driving an external monitor, both set to 1920 × 1080.
+- Every app was measured from outside the same way: CPU time, RAM and video memory, summed over all of each app's processes. RAM is private memory in use, as Task Manager's Memory column and Litely itself count it. Video memory is the GPU's dedicated memory, or its shared memory on a GPU where the app has none. Playing figures average two 20-second runs; paused figures are one 20-second run, read 30 seconds after pausing. CPU varied across runs, especially on the anime clips. Litely’s test visibility flag kept wallpaper playback active behind other windows.
 - Lively Wallpaper 2.2.1 with default settings and hardware decoding, in its Duplicate layout, which runs one mpv player per monitor. While playing it was set to keep playing when another window had focus; it was paused with its own pause command.
 - Every app played the same original files. Lowest memory played the copy Litely makes when the video is added.
 - Install size leaves out the optional sample videos.
