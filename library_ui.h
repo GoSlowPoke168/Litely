@@ -2096,9 +2096,11 @@ RECT settingsThumb(int cw,int ch){
 }
 bool overSettingsBar(POINT p,int cw,int ch){return settingsPage && settingsLimit(ch) && p.x>=cw-14 && p.y>=settingsTop;}
 void scrollSettings(double target){
+  if(settingsDragging) return;
   RECT client;GetClientRect(libraryWindow,&client);
   settingsTarget=std::clamp(target,0.,(double)settingsLimit(dip(client.bottom)));
-  if(!settingsMoving){settingsMoving=true;settingsTick=Clock::now();}
+  if(settingsMoving) return;
+  settingsMoving=true;settingsTick=Clock::now();
   SetTimer(libraryWindow,8,USER_TIMER_MINIMUM,nullptr);
 }
 void setUiPage(bool settings) {
@@ -2176,7 +2178,11 @@ void placeList(){
 }
 void scrollTo(double target,bool animate){
   scrollTarget=std::clamp(target,0.,(double)scrollLimit());
-  if(animate){if(!scrollMoving){scrollMoving=true;scrollTick=Clock::now();}SetTimer(libraryScroll,1,USER_TIMER_MINIMUM,nullptr);}
+  if(animate){
+    if(scrollMoving)return;
+    scrollMoving=true;scrollTick=Clock::now();
+    SetTimer(libraryScroll,1,USER_TIMER_MINIMUM,nullptr);
+  }
   else{scrollOffset=scrollTarget;placeList();}
 }
 void scrollReveal(int index,bool animate){
