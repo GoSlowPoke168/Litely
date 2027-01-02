@@ -6,6 +6,7 @@
 
 <p align="center">
   <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/GoSlowPoke168/Litely?style=for-the-badge&label=Download&logo=github&logoColor=white&color=778DFC" alt="Download"></a>
+  <img src="https://img.shields.io/github/downloads/GoSlowPoke168/Litely/total?style=for-the-badge&label=Downloads&color=C99AF5" alt="Total downloads">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-6CCCFC?style=for-the-badge" alt="Windows 10 | 11">
   <img src="https://img.shields.io/badge/Size-1%20MB-F9A47E?style=for-the-badge" alt="1 MB">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-A3E4A0?style=for-the-badge" alt="License: GPL-3.0"></a>
