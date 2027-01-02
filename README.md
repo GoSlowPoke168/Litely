@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/RAM-87%25%20less-2EA043?style=for-the-badge" alt="87% less RAM">
+  <img src="https://img.shields.io/badge/RAM-86%25%20less-2EA043?style=for-the-badge" alt="86% less RAM">
   <img src="https://img.shields.io/badge/Video%20memory-87%25%20less-2EA043?style=for-the-badge" alt="87% less video memory">
   <img src="https://img.shields.io/badge/CPU-71%25%20less-2EA043?style=for-the-badge" alt="71% less CPU">
   <br>
@@ -33,10 +33,8 @@ Pick a video or GIF and Litely plays it behind your desktop icons, on every moni
 
 ## Litely vs Lively Wallpaper
 
-Blossom Island, a 1080p 60 fps sample that comes with Litely, as the wallpaper on two 1080p monitors. Shorter bars are better.
-
 <p align="center">
-  <img src="assets/readme/comparison.svg" alt="Litely uses 70.6% less CPU, 86.5% less RAM and 86.6% less video memory than Lively Wallpaper" width="820">
+  <img src="assets/readme/comparison.svg" alt="Litely uses 70.7% less CPU, 86.5% less RAM and 86.6% less video memory than Lively Wallpaper" width="820">
 </p>
 
 Litely decodes the video once for all monitors and draws it straight to the desktop. Lively runs a separate player for each monitor.
@@ -47,7 +45,7 @@ Litely decodes the video once for all monitors and draws it straight to the desk
 | Video | App | CPU (one core) | RAM | Video memory |
 | --- | --- | --- | --- | --- |
 | Blossom Island (sample) · 1080p 60 fps | Lively Wallpaper | 17.48% | 304.35 MiB | 378.3 MiB |
-|  | Litely | 5.13% $`\color{#3fb950}{\textsf{-70.6\%}}`$ | 41.1 MiB $`\color{#3fb950}{\textsf{-86.5\%}}`$ | 50.8 MiB $`\color{#3fb950}{\textsf{-86.6\%}}`$ |
+|  | Litely | 5.13% $`\color{#3fb950}{\textsf{-70.7\%}}`$ | 41.1 MiB $`\color{#3fb950}{\textsf{-86.5\%}}`$ | 50.8 MiB $`\color{#3fb950}{\textsf{-86.6\%}}`$ |
 |  | Litely, Lowest memory | 4.63% $`\color{#3fb950}{\textsf{-73.5\%}}`$ | 34.0 MiB $`\color{#3fb950}{\textsf{-88.8\%}}`$ | 23.9 MiB $`\color{#3fb950}{\textsf{-93.7\%}}`$ |
 | Anime wallpaper · 1080p 60 fps | Lively Wallpaper | 15.38% | 327.45 MiB | 375.7 MiB |
 |  | Litely | 5.45% $`\color{#3fb950}{\textsf{-64.6\%}}`$ | 36.35 MiB $`\color{#3fb950}{\textsf{-88.9\%}}`$ | 35.9 MiB $`\color{#3fb950}{\textsf{-90.4\%}}`$ |

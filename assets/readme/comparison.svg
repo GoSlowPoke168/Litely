@@ -1,6 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="372" viewBox="0 0 880 372" font-family="'Segoe UI', -apple-system, Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="432" viewBox="0 0 880 432" font-family="'Segoe UI', -apple-system, Helvetica, Arial, sans-serif">
 <defs><linearGradient id="litely" x1="0" x2="1"><stop offset="0" stop-color="#6cccfc"/><stop offset="1" stop-color="#778dfc"/></linearGradient><linearGradient id="lowest" x1="0" x2="1"><stop offset="0" stop-color="#778dfc"/><stop offset="1" stop-color="#b48cf0"/></linearGradient></defs>
-<rect width="880" height="372" rx="16" fill="#0b1030"/>
+<rect width="880" height="432" rx="16" fill="#191b25"/>
+<text x="32" y="48" font-size="20" font-weight="600" fill="#e8ecff">Resource use while playing a wallpaper</text>
+<text x="32" y="72" font-size="14" fill="#aab3dd">Blossom Island, 1080p 60 fps, on two 1080p monitors. Shorter bars are better.</text>
+<g transform="translate(0 60)">
 <rect x="32" y="38" width="14" height="14" rx="3" fill="#f9a47e"/>
 <text x="54" y="50" font-size="14" fill="#aab3dd">Lively Wallpaper</text>
 <rect x="203.6" y="38" width="14" height="14" rx="3" fill="url(#litely)"/>
@@ -11,7 +14,7 @@
 <rect x="182" y="72" width="476.0" height="20" rx="5" fill="#f9a47e"/>
 <text x="668.0" y="87" font-size="14"><tspan fill="#aab3dd">17.48%</tspan></text>
 <rect x="182" y="98" width="139.7" height="20" rx="5" fill="url(#litely)"/>
-<text x="331.7" y="113" font-size="14"><tspan fill="#aab3dd">5.13%</tspan><tspan fill="#7ee2a8" font-weight="600">  70.6% less</tspan></text>
+<text x="331.7" y="113" font-size="14"><tspan fill="#aab3dd">5.13%</tspan><tspan fill="#7ee2a8" font-weight="600">  70.7% less</tspan></text>
 <rect x="182" y="124" width="126.1" height="20" rx="5" fill="url(#lowest)"/>
 <text x="318.1" y="139" font-size="14"><tspan fill="#aab3dd">4.63%</tspan><tspan fill="#7ee2a8" font-weight="600">  73.5% less</tspan></text>
 <text x="32" y="211.0" font-size="15" font-weight="600" fill="#e8ecff">RAM</text>
@@ -28,4 +31,5 @@
 <text x="255.9" y="309" font-size="14"><tspan fill="#aab3dd">50.8 MiB</tspan><tspan fill="#7ee2a8" font-weight="600">  86.6% less</tspan></text>
 <rect x="182" y="320" width="30.1" height="20" rx="5" fill="url(#lowest)"/>
 <text x="222.1" y="335" font-size="14"><tspan fill="#aab3dd">23.9 MiB</tspan><tspan fill="#7ee2a8" font-weight="600">  93.7% less</tspan></text>
+</g>
 </svg>
